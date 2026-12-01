@@ -280,13 +280,10 @@ test('only requested Dot prose reaches the local voice, with pause, replacement,
       await expect(first.getByRole('status')).toContainText(
         /本机语音|本机朗读/,
       );
-      test
-        .info()
-        .annotations.push({
-          type: 'native voice',
-          description:
-            'No local system voice was available in this environment.',
-        });
+      test.info().annotations.push({
+        type: 'native voice',
+        description: 'No local system voice was available in this environment.',
+      });
     }
     const isolated = await browser.newContext();
     contexts.push(isolated);
