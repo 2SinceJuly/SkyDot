@@ -166,6 +166,155 @@ beforeAll(() => {
   db.initDatabase();
 });
 
+describe('personal daily briefing', () => {
+  test('keeps the durable cancellation over a mirror and caps the display after counting visible tasks', async () => {
+    const ids = Array.from(
+      { length: 14 },
+      (_, i) => 'brief-cap-' + String(i).padStart(2, '0'),
+    );
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-05T09:00:00Z'));
+    try {
+      for (const id of ids)
+        createTask(id, OWNER_ID, { next_run: '2026-10-05T13:00:00.000Z' });
+      const task = db.getTaskById(ids[0])!;
+      const { run } = db.createTaskRun({
+        task,
+        triggerType: 'manual',
+        idempotencyKey: 'brief-cancel',
+      });
+      expect(db.cancelTaskRun(run.id, '手工取消')).toBe(true);
+      db.logTaskRun({
+        task_id: task.id,
+        run_at: new Date().toISOString(),
+        duration_ms: 25,
+        status: 'error',
+        result: null,
+        error: '工作进程退出',
+      });
+      vi.setSystemTime(new Date(Date.now() + 1000));
+      const response = await tasksRoutes.request('/briefing?tz=UTC');
+      const page = await response.json();
+      expect(page.runs.items).toEqual([
+        expect.objectContaining({
+          taskId: task.id,
+          status: 'cancelled',
+          excerpt: '手工取消',
+        }),
+      ]);
+      expect(page.upcoming.total).toBe(14);
+      expect(
+        page.upcoming.items.map((item: { taskId: string }) => item.taskId),
+      ).toEqual(ids.slice(0, 12));
+      const second = await (
+        await tasksRoutes.request('/briefing?tz=UTC&upcoming=2')
+      ).json();
+      expect(
+        second.upcoming.items.map((item: { taskId: string }) => item.taskId),
+      ).toEqual(ids.slice(12));
+      expect(second.runs.items).toEqual(page.runs.items);
+      expect(
+        (await tasksRoutes.request('/briefing?tz=UTC&runs=-1')).status,
+      ).toBe(400);
+    } finally {
+      vi.useRealTimers();
+      for (const id of ids) db.deleteTask(id);
+    }
+  });
+  test('uses terminal runs and remaining fires after current owner, workspace and host checks', async () => {
+    const instant = new Date('2026-11-01T15:30:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(instant);
+    const taskIds = [
+      'brief-success',
+      'brief-foreign',
+      'brief-host',
+      'brief-unattributed',
+      'brief-gone',
+      'brief-tomorrow',
+      'brief-paused',
+    ];
+    try {
+      const upcomingTime = '2026-11-02T04:59:59.999Z';
+      createTask(taskIds[0], OWNER_ID, { next_run: upcomingTime });
+      createTask(taskIds[1], 'another-person', { next_run: upcomingTime });
+      createTask(taskIds[2], OWNER_ID, {
+        execution_mode: 'host',
+        next_run: upcomingTime,
+      });
+      createTask(taskIds[3], null, { next_run: upcomingTime });
+      createTask(taskIds[4], OWNER_ID, {
+        chat_jid: 'web:no-longer-present',
+        next_run: upcomingTime,
+      });
+      createTask(taskIds[5], OWNER_ID, { next_run: '2026-11-02T05:00:00Z' });
+      createTask(taskIds[6], OWNER_ID, {
+        status: 'paused',
+        next_run: upcomingTime,
+      });
+      for (const id of taskIds.slice(0, 5)) {
+        db.logTaskRun({
+          task_id: id,
+          run_at: '2026-10-31T03:59:59.700Z',
+          duration_ms: 400,
+          status: 'success',
+          result: '昨天生成的摘要',
+          error: null,
+        });
+        // Later pending work must not displace the latest finished result.
+        for (let index = 0; index < 205; index++)
+          db.logTaskRun({
+            task_id: id,
+            run_at: '2026-11-01T14:00:00.000Z',
+            duration_ms: 0,
+            status: 'running',
+            result: null,
+            error: null,
+          });
+      }
+      const request = () =>
+        tasksRoutes.request('/briefing?tz=America%2FNew_York');
+      const response = await request();
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toContain('no-store');
+      const page = await response.json();
+      expect(page.runs.items).toEqual([
+        {
+          taskId: taskIds[0],
+          title: 'prompt for brief-success',
+          at: '2026-10-31T04:00:00.100Z',
+          status: 'success',
+          excerpt: '昨天生成的摘要',
+        },
+      ]);
+      expect(page.upcoming.items).toEqual([
+        {
+          taskId: taskIds[0],
+          title: 'prompt for brief-success',
+          at: upcomingTime,
+        },
+      ]);
+      expect(page.upcoming.total).toBe(1);
+      const wire = JSON.stringify(page);
+      for (const id of taskIds.slice(1)) expect(wire).not.toContain(id);
+      db.setRegisteredGroup(GROUP_JID, {
+        ...db.getRegisteredGroup(GROUP_JID)!,
+        created_by: 'new-owner',
+      });
+      expect((await (await request()).json()).runs.total).toBe(0);
+      asUser('new-owner', 'admin');
+      expect((await (await request()).json()).runs.total).toBe(0);
+      expect(
+        (await tasksRoutes.request('/briefing?tz=NoSuchZone')).status,
+      ).toBe(400);
+      expect((await tasksRoutes.request('/briefing')).status).toBe(400);
+    } finally {
+      vi.useRealTimers();
+      for (const id of taskIds) db.deleteTask(id);
+    }
+  });
+});
+
 beforeEach(() => {
   for (const id of [
     'dirty-source-task',
@@ -213,6 +362,7 @@ afterEach(() => {
 });
 
 afterAll(() => {
+  db.closeDatabase();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
