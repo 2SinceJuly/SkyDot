@@ -805,6 +805,8 @@ export type HostPrivateScope = {
     | 'mcp.call.result'
     | 'mcp.attachment'
     | 'observability.langfuse.credentials'
+    | 'webpush.subscription'
+    | 'webpush.signing-key'
     | 'mem0.owner.credential'
     | 'mem0.recall.snapshot'
     | 'mem0.capture.intent';
@@ -820,6 +822,8 @@ function privateScopeAad(scope: HostPrivateScope): Buffer {
       'mcp.call.result',
       'mcp.attachment',
       'observability.langfuse.credentials',
+      'webpush.subscription',
+      'webpush.signing-key',
       'mem0.owner.credential',
       'mem0.recall.snapshot',
       'mem0.capture.intent',

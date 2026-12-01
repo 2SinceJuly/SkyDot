@@ -17,6 +17,7 @@
 | 前缀                               | 实现                               | 用途                          |
 | ---------------------------------- | ---------------------------------- | ----------------------------- |
 | `/api/auth`                        | `src/routes/auth.ts`               | 初始化、登录、账户、设备      |
+| `/api/web-push`                    | `src/routes/web-push.ts`           | 设备订阅与 Dot 完成通知       |
 | `/api/groups`                      | `src/routes/groups.ts`             | 工作区兼容模型、消息和环境    |
 | `/api/groups`                      | `src/routes/files.ts`              | 工作区文件                    |
 | `/api/groups`                      | `src/routes/agents.ts`             | Runtime Session 与渠道绑定    |
@@ -184,6 +185,15 @@ HTTP 状态为 409；请求不会停止现有 Runner，也不会修改绑定。
 符号链接被替换或策略收紧后，旧配置不会继续生效。管理界面使用
 `GET /api/browse/directories?purpose=mount` 浏览服务器目录；未配置有效 allowlist
 时该入口 fail-closed。
+
+### 关闭页面后的 Dot 完成提醒
+
+用户可以在当前 Web Dot 主对话打开「跨设备接续」的安装与通知设置，为当前设备启用后台完成提醒。每个 Dot 独立选择。服务端收到主对话正常完成事件后发出一次通知。子会话、定时任务、失败和停止事件不在订阅范围内。
+
+- `GET /api/web-push/key` 返回当前登录的 VAPID 公钥。浏览器需要 HTTPS（本机开发可使用 localhost）、Service Worker、PushManager 和通知权限。
+- `POST /api/web-push/subscribe` 接受 `{jid,subscription}`，设备通过其推送服务接收加密随机凭据，再以原登录调用 `POST /api/web-push/confirm` 激活。服务端支持使用 Google FCM 或 Mozilla Push 订阅端点的浏览器。管理员可通过 `SKYDOT_WEB_PUSH_CONTACT` 指定 VAPID 联系地址（HTTPS URL 或 mailto 地址）。
+- `POST /api/web-push/status` 和 `POST /api/web-push/unsubscribe` 接受 `{jid,endpoint}`，返回 `off`、`pending` 或 `on`。退出登录会撤销该登录登记的所有设备。
+- 通知仅携带加密的事件类型和随机凭据。设备显示前调用 `POST /api/web-push/claim`，点击后调用 `POST /api/web-push/open`，均需原登录和当前工作区权限。锁屏仅显示通用文案，打开后才进入相应对话。投递依赖网络和浏览器推送服务；网关失败不会重跑工作，也不会重放失败的通知。
 
 ## 文件
 
