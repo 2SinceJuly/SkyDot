@@ -10,6 +10,7 @@ export interface SearchHistoryRow {
   is_from_me: number;
   delivery_status: string | null;
   source_kind: string | null;
+  image_headers?: string;
 }
 
 const plainReplyKinds = new Set([
@@ -20,26 +21,30 @@ const plainReplyKinds = new Set([
 ]);
 const hiddenSenders = new Set(['system', 'skydot-system']);
 
-function transcriptText(row: SearchHistoryRow): string {
+export function isVisibleHistoryRow(row: SearchHistoryRow): boolean {
   if (
-    !row.content ||
     !row.sender ||
     row.sender.startsWith('__') ||
     hiddenSenders.has(row.sender)
   )
-    return '';
-  if (row.delivery_status && row.delivery_status !== 'released') return '';
-  if (row.source_kind && !plainReplyKinds.has(row.source_kind)) return '';
-  if (!row.is_from_me) return row.content.trim();
-  // Legacy and partial replies can embed reasoning or workflow state in the
-  // text itself. Keep those records out of both matches and their neighbours.
-  if (
-    /<\/?[a-z][\w-]*(?:\s|>|\/>)|<!--|>\s*⏳\s*\d+\s*个后台任务运行中/i.test(
-      row.content,
+    return false;
+  if (row.delivery_status && row.delivery_status !== 'released') return false;
+  if (row.source_kind && !plainReplyKinds.has(row.source_kind)) return false;
+  // Legacy and partial replies can embed reasoning or workflow state in their text.
+  return (
+    !row.is_from_me ||
+    !/<\/?[a-z][\w-]*(?:\s|>|\/>)|<!--|>\s*⏳\s*\d+\s*个后台任务运行中/i.test(
+      row.content ?? '',
     )
-  )
-    return '';
-  return stripRedundantCompletionPreamble(row.content).trim();
+  );
+}
+
+export function transcriptText(row: SearchHistoryRow): string {
+  if (!row.content || !isVisibleHistoryRow(row)) return '';
+  const body = row.is_from_me
+    ? stripRedundantCompletionPreamble(row.content)
+    : row.content;
+  return body.trim();
 }
 
 function excerpt(text: string, start: number, end: number) {
