@@ -28,6 +28,7 @@
 | `/api/channel-accounts`            | `src/routes/channel-accounts.ts`   | 多渠道账号                    |
 | `/api/config`                      | `src/routes/config.ts`             | Provider、系统与兼容渠道配置  |
 | `/api/tasks`                       | `src/routes/tasks.ts`              | 定时任务和运行                |
+| `/api/tasks/briefing/delivery`     | `src/routes/briefing-delivery.ts`  | 个人简报的定时私聊送达        |
 | `/api/goals`                       | `src/routes/goals.ts`              | Personal Goal 与关联任务控制  |
 | `/api/team-overview`               | `src/routes/team-overview.ts`      | 本人的团队、目标与待处理快照  |
 | `/api/github-goals`                | `src/routes/github-triggers.ts`    | 签名 GitHub 事件与例行任务    |
@@ -374,6 +375,8 @@ Legacy 渠道 facade 位于 `/api/config/user-im/*`，涵盖飞书、Telegram、
 ## 定时任务
 
 - `GET|POST /api/tasks`
+- `GET /api/tasks/briefing?tz=Asia%2FShanghai` 按所选时区返回当前用户的待处理事项、近期运行和今日安排。
+- `GET|PUT|DELETE /api/tasks/briefing/delivery` 管理当前用户的定时简报。读取返回可选私人 Dot 与当前计划。保存接受 `chatJid`、`frequency`（`daily` 或 `weekdays`）、`time`（24 小时制 `HH:mm`）、IANA `timeZone` 以及 `status`（`active` 或 `paused`）。删除取消计划。每个本地日期最多投递一次。
 - `GET /api/tasks/attention`：当前用户被阻断或等待确认的持久工作，不依赖 Personal Goals
 
 `SKYDOT_DURABLE_MAIN=true`（同时需要 `SKYDOT_DURABLE_RUNTIME=true` 和 Host 工作区）让还没有助手回复的主会话改走 Pi Durable，并在界面上打开那条对话。已经有编码助手回复的主会话保持原路径。`SKYDOT_CLOUD_MAX_MODEL_STEPS` 可把新的 Cloud 会话步数上限从 24 调到 1–64。自动批准的只读电脑调用不计入每会话 100 条 MCP 审批上限。
