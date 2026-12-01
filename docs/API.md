@@ -240,6 +240,7 @@ HTTP 状态为 409；请求不会停止现有 Runner，也不会修改绑定。
 - `POST|DELETE /api/agent-profiles/:id/avatar`
 - `POST /api/agent-profiles/:id/refine-prompt`
 - `GET /api/agent-profiles/:id/workspaces`
+- `GET /api/agent-profiles/:id/chat-entry?attachment=image` 返回当前账号可访问的主对话入口，`destination.accepts_images` 表示该入口此时能否接收图片。
 - `GET /api/agent-profiles/:id/prompt-versions`
 - `POST /api/agent-profiles/:id/prompt-versions/:version/restore`
 - `POST /api/agent-profiles/:id/effective-capabilities`

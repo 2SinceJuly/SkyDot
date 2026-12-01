@@ -45,6 +45,7 @@ import {
   getAgentProfilePromptVersion,
   getAgentProfileForUser,
   getAllRegisteredGroups,
+  getRegisteredGroup,
   getOrCreateDefaultAgentProfile,
   getWorkspaceAgentProfileId,
   listAgentChannelMountsForProfile,
@@ -82,6 +83,7 @@ import {
   getSystemSettings,
 } from '../runtime-config.js';
 import { botChatEntries } from '../bot-entry.js';
+import { mainRouteForWorkspace } from '../personal-agent/durable-main.js';
 
 const agentProfileRoutes = new Hono<{ Variables: Variables }>();
 const AVATARS_DIR = path.join(DATA_DIR, 'avatars');
@@ -122,12 +124,20 @@ agentProfileRoutes.get('/:id/chat-entry', authMiddleware, (c) => {
   const entries = botChatEntries(c.get('user'), c.req.param('id'));
   if (!entries) return c.json({ error: '智能体配置不存在' }, 404);
   const jid = c.req.query('workspace_jid');
-  return c.json({
-    destination:
-      (jid
-        ? entries.find((entry) => entry.workspace_jid === jid)
-        : entries[0]) ?? null,
-  });
+  const destination =
+    (jid ? entries.find((entry) => entry.workspace_jid === jid) : entries[0]) ??
+    null;
+  if (destination && c.req.query('attachment') === 'image') {
+    const group = getRegisteredGroup(destination.workspace_jid);
+    const accepts_images =
+      !!group &&
+      mainRouteForWorkspace(destination.workspace_jid, group, {
+        hasAttachments: true,
+        isClear: false,
+      }) === 'passthrough';
+    return c.json({ destination: { ...destination, accepts_images } });
+  }
+  return c.json({ destination });
 });
 
 agentProfileRoutes.get('/', authMiddleware, (c) => {
