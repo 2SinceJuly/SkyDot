@@ -71,6 +71,10 @@ test('ordinary workspace and conversation HTTP retries share a persisted receipt
         await f.call('/api/messages', 'POST', input),
       );
       expect(receipt.messageId).toBe(receipts[0]!.messageId);
+      const { requestId: key, ...headerInput } = input;
+      expect(
+        await f.json(await f.call('/api/messages', 'POST', headerInput, key)),
+      ).toEqual(receipt);
       expect(
         (
           await f.call('/api/messages', 'POST', {
