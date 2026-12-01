@@ -11848,9 +11848,14 @@ async function processTaskIpc(
   const ipcActorCanAccessGroupJid = (targetJid: string): boolean =>
     canIpcActorAccessGroup(sourceGroup, targetJid, taskAclDeps);
   const ipcActorCanManageTask = (task: {
+    id: string;
+    execution_type: string;
     group_folder: string;
     chat_jid: string;
-  }): boolean => canIpcActorManageTask(sourceGroup, task, taskAclDeps);
+  }): boolean =>
+    !task.id.startsWith('builtin-') &&
+    task.execution_type !== 'builtin' &&
+    canIpcActorManageTask(sourceGroup, task, taskAclDeps);
 
   const requireAgentBuilderActor = (): AgentBuilderActor => {
     const ownerId = sourceGroupEntry?.created_by;
