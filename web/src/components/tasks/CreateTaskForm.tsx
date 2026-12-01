@@ -23,11 +23,14 @@ import { useTasksStore } from '../../stores/tasks';
 import { useGroupsStore } from '../../stores/groups';
 import { formatGroupLabel } from '../settings/channel-meta';
 
+import { TaskTimezoneField } from './TaskTimezoneField';
+
 interface CreateTaskFormProps {
   onSubmit: (data: {
     prompt: string;
     scheduleType: 'cron' | 'interval' | 'once';
     scheduleValue: string;
+    scheduleTimezone?: string;
     executionType: 'agent' | 'script';
     executionMode?: 'host' | 'container';
     scriptCommand: string;
@@ -54,6 +57,7 @@ export function CreateTaskForm({
   const [aiSubmitting, setAiSubmitting] = useState(false);
 
   // --- Manual mode state ---
+  const [scheduleTimezone, setScheduleTimezone] = useState('');
   const [formData, setFormData] = useState({
     prompt: '',
     scheduleType: 'cron' as 'cron' | 'interval' | 'once',
@@ -83,6 +87,10 @@ export function CreateTaskForm({
   const groups = useGroupsStore((s) => s.groups);
   const adminHostOnlyMode = useGroupsStore((s) => s.adminHostOnlyMode);
   const loadGroups = useGroupsStore((s) => s.loadGroups);
+
+  useEffect(() => {
+    if (mode !== 'manual') setScheduleTimezone('');
+  }, [mode]);
 
   useEffect(() => {
     if (Object.keys(groupNames).length === 0) {
@@ -283,7 +291,11 @@ export function CreateTaskForm({
         if (isNaN(num) || num <= 0)
           newErrors.scheduleValue = '间隔必须是正整数';
       }
-    } else if (formData.scheduleType === 'once') {
+    } else if (
+      formData.scheduleType === 'once' &&
+      (!onceDateTime || !scheduleTimezone.trim())
+    ) {
+      // The host validates named wall times using the selected region's clock.
       if (!onceDateTime) {
         newErrors.scheduleValue = '请选择执行时间';
       } else {
@@ -301,7 +313,9 @@ export function CreateTaskForm({
     e.preventDefault();
     if (!validateForm()) return;
     let finalScheduleValue = formData.scheduleValue;
-    if (formData.scheduleType === 'interval') {
+    if (formData.scheduleType === 'once' && scheduleTimezone.trim()) {
+      finalScheduleValue = onceDateTime;
+    } else if (formData.scheduleType === 'interval') {
       finalScheduleValue = String(
         parseInt(intervalNumber, 10) * parseInt(intervalUnit, 10),
       );
@@ -316,6 +330,10 @@ export function CreateTaskForm({
         prompt: formData.prompt,
         scheduleType: formData.scheduleType,
         scheduleValue: finalScheduleValue,
+        scheduleTimezone:
+          formData.scheduleType === 'interval'
+            ? undefined
+            : scheduleTimezone.trim() || undefined,
         executionType: formData.executionType,
         executionMode: executionModeExplicit
           ? formData.executionMode
@@ -640,6 +658,18 @@ export function CreateTaskForm({
               </Select>
             </div>
 
+            {formData.scheduleType !== 'interval' && (
+              <TaskTimezoneField
+                value={scheduleTimezone}
+                onChange={setScheduleTimezone}
+                fallback={
+                  formData.scheduleType === 'once'
+                    ? '本机时区'
+                    : '服务端默认时区'
+                }
+              />
+            )}
+
             {/* Schedule Value */}
             <div>
               <label className="block text-sm font-medium text-foreground mb-2">
@@ -660,7 +690,7 @@ export function CreateTaskForm({
                     placeholder="例如: 0 9 * * * (每天 9 点)"
                   />
                   <p className="mt-1 text-xs text-muted-foreground">
-                    格式: 分 时 日 月 星期（北京时间 UTC+8）。常用:{' '}
+                    格式：分 时 日 月 星期。常用：{' '}
                     <code className="bg-muted px-1 rounded">*/5 * * * *</code>{' '}
                     每5分钟,{' '}
                     <code className="bg-muted px-1 rounded">0 9 * * 1-5</code>{' '}

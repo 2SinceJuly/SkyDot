@@ -101,6 +101,7 @@ export function TasksPage() {
     prompt: string;
     scheduleType: 'cron' | 'interval' | 'once';
     scheduleValue: string;
+    scheduleTimezone?: string;
     executionType: 'agent' | 'script';
     executionMode?: 'host' | 'container';
     scriptCommand: string;
@@ -118,6 +119,7 @@ export function TasksPage() {
       data.notifyChannels,
       data.chatJid,
       data.contextMode,
+      data.scheduleTimezone,
     );
     if (!useTasksStore.getState().error) {
       setShowCreateForm(false);
