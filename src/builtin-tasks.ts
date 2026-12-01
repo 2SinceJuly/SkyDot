@@ -371,5 +371,12 @@ export async function executeBuiltinTask(
       return messages;
     })
     .immediate();
-  for (const message of stored) broadcastNewMessage(task.chatJid, message);
+  for (const message of stored)
+    broadcastNewMessage(
+      task.chatJid,
+      message,
+      undefined,
+      undefined,
+      task.ownerId,
+    );
 }
