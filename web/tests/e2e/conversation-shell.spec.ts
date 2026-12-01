@@ -115,6 +115,22 @@ test('Chief opens the authorized existing conversation; one rail and a measured 
         await page
           .getByPlaceholder('输入消息...')
           .fill('A draft, never automatically submitted.');
+        const details = page.locator('.chat-technical-summary > summary');
+        await details.click();
+        await page
+          .getByRole('button', { name: '查找消息', exact: true })
+          .click();
+        const search = page.getByRole('dialog', { name: '查找当前对话' });
+        await search
+          .getByLabel('查找的正文')
+          .fill('does-not-occur-in-this-conversation');
+        await search.getByRole('button', { name: '查找', exact: true }).click();
+        await expect(search.getByRole('status')).toContainText('没有匹配项');
+        await page.keyboard.press('Escape');
+        await expect(page.getByPlaceholder('输入消息...')).toHaveValue(
+          'A draft, never automatically submitted.',
+        );
+        await details.click();
         await page.goto(f.origin + '/bots');
         await expect(page.getByPlaceholder('输入消息...')).toBeVisible();
         expect(f.requests.length).toBe(0);

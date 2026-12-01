@@ -50,6 +50,7 @@ import {
   ensureChatExists,
   storeMessageDirect,
   getMessagesPage,
+  getHistorySearchWindow,
   getMessagesAfter,
   getLatestMessagePreviewPerChat,
   getMessagesPageMulti,
@@ -114,6 +115,7 @@ import { z } from 'zod';
 import { broadcastNewMessage } from '../web-broadcast.js';
 import { getStreamingSession } from '../feishu-streaming-card.js';
 import { attachSessionWorkflowRuns } from '../session-workflows.js';
+import { searchHistoryWindow } from '../message-history-search.js';
 import {
   buildPinnedGitEnvironment,
   startPinnedHttpsProxy,
@@ -2384,6 +2386,28 @@ groupRoutes.get('/:jid/messages', authMiddleware, async (c) => {
   const before = c.req.query('before');
   const after = c.req.query('after');
   const agentIdParam = c.req.query('agentId');
+  const search = c.req.query('search')?.trim();
+  const searchPage = (jids: string[]) => {
+    if (!search || search.length > 120)
+      return c.json({ error: '搜索词需为 1–120 个字符' }, 400);
+    const id = c.req.query('beforeId');
+    const chatJid = c.req.query('beforeJid');
+    if (
+      (id !== undefined || chatJid !== undefined) &&
+      (!id || !chatJid || id.length > 512 || chatJid.length > 1024)
+    ) {
+      return c.json({ error: '无效的搜索位置' }, 400);
+    }
+    const window = getHistorySearchWindow(
+      jids,
+      id && chatJid ? { id, chatJid } : undefined,
+    );
+    if (!window) return c.json({ error: '历史已更新，请重新查找' }, 409);
+    return c.json({
+      hits: searchHistoryWindow(window, search),
+      next: window.next,
+    });
+  };
   const limitRaw = parseInt(c.req.query('limit') || '50', 10);
   const limit = Math.min(
     Number.isFinite(limitRaw) ? Math.max(1, limitRaw) : 50,
@@ -2398,6 +2422,7 @@ groupRoutes.get('/:jid/messages', authMiddleware, async (c) => {
     }
 
     const virtualJid = `${jid}#agent:${agentIdParam}`;
+    if (search !== undefined) return searchPage([virtualJid]);
     if (after) {
       const messages = attachSessionWorkflowRuns(
         getMessagesAfter(virtualJid, after, limit),
@@ -2445,6 +2470,7 @@ groupRoutes.get('/:jid/messages', authMiddleware, async (c) => {
     }
   }
 
+  if (search !== undefined) return searchPage(queryJids);
   if (queryJids.length === 1) {
     // 单 JID 走原路径
     if (after) {
