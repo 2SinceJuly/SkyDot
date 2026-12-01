@@ -7869,6 +7869,22 @@ export function setRouterState(key: string, value: string): void {
   ).run(key, value);
 }
 
+export function replacePersonalInbox(
+  ownerId: string,
+  expected: string | undefined,
+  next: string,
+): boolean {
+  const key = personalInboxKey(ownerId);
+  if (expected === undefined) return claimRouterStateOnce(key, next);
+  return (
+    db
+      .prepare('UPDATE router_state SET value=? WHERE key=? AND value=?')
+      .run(next, key, expected).changes === 1
+  );
+}
+
+export const personalInboxKey = (ownerId: string) => 'personal_imap:' + ownerId;
+
 /** First writer wins. Used so a durable notice is not sent again after retry. */
 export function claimRouterStateOnce(key: string, value: string): boolean {
   return (
@@ -12559,6 +12575,7 @@ export function updateUserFieldsAndForceRuntimesToHost(
 export function deleteUser(id: string): void {
   const now = new Date().toISOString();
   const tx = db.transaction((userId: string) => {
+    deleteRouterState(personalInboxKey(userId));
     db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
     db.prepare(
       `UPDATE users

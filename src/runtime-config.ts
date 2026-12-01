@@ -801,6 +801,7 @@ export type HostPrivateScope = {
   ownerId: string;
   recordId: string;
   purpose:
+    | 'personal.inbox.imap'
     | 'mcp.call.arguments'
     | 'mcp.call.result'
     | 'mcp.attachment'
@@ -816,6 +817,7 @@ function privateScopeAad(scope: HostPrivateScope): Buffer {
     !scope.recordId ||
     scope.recordId.length > 256 ||
     ![
+      'personal.inbox.imap',
       'mcp.call.arguments',
       'mcp.call.result',
       'mcp.attachment',
