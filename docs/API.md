@@ -17,6 +17,7 @@
 | 前缀                               | 实现                               | 用途                          |
 | ---------------------------------- | ---------------------------------- | ----------------------------- |
 | `/api/auth`                        | `src/routes/auth.ts`               | 初始化、登录、账户、设备      |
+| `/api/dictation`                   | `src/routes/dictation.ts`          | 为本机语音识别下发中文模型    |
 | `/api/groups`                      | `src/routes/groups.ts`             | 工作区兼容模型、消息和环境    |
 | `/api/groups`                      | `src/routes/files.ts`              | 工作区文件                    |
 | `/api/groups`                      | `src/routes/agents.ts`             | Runtime Session 与渠道绑定    |
