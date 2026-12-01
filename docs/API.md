@@ -69,6 +69,8 @@ With both Goal and Durable rollout flags enabled, `POST /api/goals` in an author
 
 `GET /api/dictation/models/vosk-model-small-cn-0.22.zip` 需要登录。用户首次加载时，服务端从 Alpha Cephei 下载同名公开模型并核对 SHA-256。无法联网的部署可将官方压缩包预置在 `data/cache/dictation/`；文件大小为 43,898,754 字节，SHA-256 为 `3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba`。该接口只下发模型文件，音频由浏览器处理。[官方模型说明与许可](https://alphacephei.com/vosk/models)
 
+在聊天输入区打开「本机听写 → 导入录音」可选取设备上的音频。浏览器先检查时长和大小，再在本机转写并提供逐段回听。每个文件最长 15 分钟，最大 40 MB。用户选中的文字在确认后加入当前草稿，文件和未选片段留在设备上。
+
 ### Durable 产品 Session（可选 Host rollout）
 
 `SKYDOT_DURABLE_RUNTIME=true` 仅影响新建的已授权 Host conversation Session。现有、主会话及 Docker 会话继续原执行路径，已创建 Session 的引擎不随开关或重启改变。创建 `/api/groups/:jid/sessions`（兼容 `/agents`）可携带 `requestId` 或 `Idempotency-Key`；同一标识和参数返回同一会话，不同参数返回冲突。

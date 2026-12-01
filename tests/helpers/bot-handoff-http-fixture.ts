@@ -1,11 +1,11 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BotGroupSnapshot } from '../../src/bot-groups/types.js';
 
@@ -186,12 +186,16 @@ export async function botHandoffHttpFixture(
       | undefined;
     const requestedPort = port;
     const processStartedAt = Date.now();
+    const preloadSpecifier =
+      preload && path.isAbsolute(preload)
+        ? pathToFileURL(preload).href
+        : preload;
     child = spawn(
       process.execPath,
       [
         '--import',
-        path.join(repository, 'tests/helpers/announce-listening.mjs'),
-        ...(preload ? ['--import', preload] : []),
+        new URL('./announce-listening.mjs', import.meta.url).href,
+        ...(preloadSpecifier ? ['--import', preloadSpecifier] : []),
         path.join(repository, 'dist/index.js'),
       ],
       {
@@ -316,13 +320,26 @@ export async function botHandoffHttpFixture(
         }),
       );
   };
-  const stop = async (signal: NodeJS.Signals = 'SIGTERM') => {
+  const stop = async (
+    signal: NodeJS.Signals = 'SIGTERM',
+    disposing = false,
+  ) => {
     if (child && child.exitCode === null && child.signalCode === null) {
       const stoppedAt = Date.now();
       if (process.env.SKYDOT_FIXTURE_TIMING === '1')
         console.info(JSON.stringify({ phase: 'backend-stop-begin', signal }));
       const exited = once(child, 'exit');
-      child.kill(signal);
+      // Windows signals exit only the server. A runner it launched can still
+      // hold the private fixture's cwd open. Crash/restart tests retain their
+      // original single-process semantics; final disposal owns the whole tree.
+      if (disposing && process.platform === 'win32' && child.pid) {
+        const killed = spawnSync(
+          'taskkill.exe',
+          ['/PID', String(child.pid), '/T', '/F'],
+          { windowsHide: true, stdio: 'ignore', timeout: 10000 },
+        );
+        if (killed.status !== 0) child.kill(signal);
+      } else child.kill(signal);
       await exited;
       if (process.env.SKYDOT_FIXTURE_TIMING === '1')
         console.info(
@@ -349,7 +366,7 @@ export async function botHandoffHttpFixture(
       fs.symlinkSync(
         path.join(repository, directory),
         path.join(root, directory),
-        'dir',
+        process.platform === 'win32' ? 'junction' : 'dir',
       );
     await start(preload);
     const password = `Bots9!${randomBytes(20).toString('hex')}`;
@@ -463,9 +480,14 @@ export async function botHandoffHttpFixture(
       getChild: () => child,
       dispose: async () => {
         for (const response of held) response.destroy();
-        await stop();
+        await stop('SIGTERM', true);
         await new Promise<void>((resolve) => provider.close(() => resolve()));
-        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(root, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 150,
+        });
       },
     };
   } catch (error) {
