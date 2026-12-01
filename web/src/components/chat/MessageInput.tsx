@@ -11,6 +11,7 @@ import {
   ArrowUp,
   Eraser,
   FileUp,
+  Mail,
   FolderUp,
   X,
   Plus,
@@ -29,6 +30,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useFileStore } from '../../stores/files';
+import { useAuthStore } from '../../stores/auth';
+import { PersonalInboxDialog } from './PersonalInboxDialog';
 import {
   useChatStore,
   type FollowUpMode,
@@ -73,6 +76,7 @@ interface MessageInputProps {
   groupJid?: string;
   disabled?: boolean;
   contextLabel?: string;
+  personalInbox?: boolean;
   onResetSession?: () => void;
   onToggleTerminal?: () => void;
   /** Stop the active run when the composer has no follow-up to send. */
@@ -91,6 +95,7 @@ export function MessageInput({
   groupJid,
   disabled = false,
   contextLabel,
+  personalInbox = false,
   onResetSession,
   onToggleTerminal,
   onStop,
@@ -100,6 +105,14 @@ export function MessageInput({
 }: MessageInputProps) {
   const [content, setContent] = useState('');
   const [showActions, setShowActions] = useState(false);
+  const owner = useAuthStore((state) => state.user?.id);
+  const [openInbox, setOpenInbox] = useState<string | null>(null);
+  const inboxTarget =
+    personalInbox && owner && groupJid?.startsWith('web:')
+      ? owner + '/' + groupJid
+      : null;
+  const inboxTargetRef = useRef(inboxTarget);
+  inboxTargetRef.current = inboxTarget;
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
   const [sending, setSending] = useState(false);
@@ -1076,7 +1089,7 @@ export function MessageInput({
 
           {/* Action row — shown when attach is toggled */}
           {showActions && groupJid && (
-            <div className="flex items-center gap-2 px-3 pt-2.5 pb-1.5 border-b border-border">
+            <div className="flex flex-wrap items-center gap-2 px-3 pt-2.5 pb-1.5 border-b border-border">
               <button
                 onClick={() => imageInputRef.current?.click()}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/40 hover:bg-purple-100 dark:hover:bg-purple-900/40 rounded-lg transition-colors cursor-pointer"
@@ -1100,6 +1113,17 @@ export function MessageInput({
                 <FolderUp className="w-3.5 h-3.5" />
                 上传文件夹
               </button>
+              {inboxTarget && (
+                <button
+                  type="button"
+                  onClick={() => setOpenInbox(inboxTarget)}
+                  disabled={disabled || sending}
+                  className="flex items-center gap-1.5 rounded-lg bg-muted px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted/80 disabled:opacity-40"
+                >
+                  <Mail className="size-3.5" />
+                  个人邮箱
+                </button>
+              )}
             </div>
           )}
 
@@ -1219,6 +1243,28 @@ export function MessageInput({
       </div>
 
       {/* Hidden file inputs */}
+      {inboxTarget && openInbox === inboxTarget && groupJid && owner && (
+        <PersonalInboxDialog
+          key={inboxTarget}
+          jid={groupJid}
+          owner={owner}
+          onClose={() => setOpenInbox(null)}
+          onDraft={(mail) => {
+            if (
+              useAuthStore.getState().user?.id !== owner ||
+              inboxTargetRef.current !== inboxTarget
+            )
+              return;
+            const next = content.trim() ? content + '\n\n' + mail : mail;
+            setContent(next);
+            clearTimeout(draftTimerRef.current);
+            draftTimerRef.current = undefined;
+            saveDraft(groupJid, next);
+            setShowActions(false);
+            requestAnimationFrame(() => textareaRef.current?.focus());
+          }}
+        />
+      )}
       <input
         ref={imageInputRef}
         type="file"
