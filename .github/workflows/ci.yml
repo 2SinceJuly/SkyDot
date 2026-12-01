@@ -52,6 +52,11 @@ jobs:
       - name: Typecheck
         run: make typecheck
 
+      - name: Verify committed brand exports
+        run: |
+          npm --prefix web run generate-icons
+          git diff --exit-code -- electron/assets web/index.html web/public
+
       - name: Test
         run: npm test -- --run
 
