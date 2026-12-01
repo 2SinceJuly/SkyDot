@@ -80,6 +80,7 @@ registerBuiltinTaskHandler(kind, ({ ownerId, settings: raw }) => {
   const brief = dailyWorkBriefing(user, briefingWindow(settings.timeZone, now));
   const content = [
     `### ${date} 今日简报`,
+    `截至 ${DateTime.fromJSDate(now, { zone: settings.timeZone }).toFormat('HH:mm')}（${settings.timeZone}）`,
     `待处理 ${brief.attention.total} 项 · 近期运行 ${brief.runs.total} 项 · 今天还有 ${brief.upcoming.total} 项安排`,
   ];
   const sections = [

@@ -21,6 +21,17 @@ test('the local clock delivers a private brief after restart with every browser 
     }>(await f.call(ep));
     const target = targets[0];
     expect(target).toBeDefined();
+    await f.json(
+      await f.call('/api/groups/' + encodeURIComponent(target.jid), 'PATCH', {
+        name: '工作助手',
+      }),
+    );
+    const alternate = await f.json<{ jid: string }>(
+      await f.call('/api/groups', 'POST', {
+        name: '项目私人助手',
+        execution_mode: 'host',
+      }),
+    );
     const now = new Date().toISOString();
     store
       .prepare(
@@ -168,6 +179,9 @@ test('the local clock delivers a private brief after restart with every browser 
         const link = p.getByRole('link', { name: '打开最新简报', exact: true });
         await expect(link).toBeVisible();
         await expect(
+          p.getByText(/^[^\n]*截至 [0-9]{2}:[0-9]{2}（Asia\/Tokyo）$/),
+        ).toBeVisible();
+        await expect(
           p.getByText('整理培训记录 · 成功', { exact: true }),
         ).toBeVisible();
         await p.screenshot({
@@ -192,6 +206,20 @@ test('the local clock delivers a private brief after restart with every browser 
         });
       }
       if (width === 390) {
+        await p.getByLabel('接收简报的 Dot').selectOption(alternate.jid);
+        await p.getByRole('button', { name: '保存设置' }).click();
+        await expect(p.getByText('定时设置已保存。')).toBeVisible();
+        const updated = await f.json<{ schedule: { chatJid: string } }>(
+          await f.call(ep),
+        );
+        expect(updated.schedule.chatJid).toBe(alternate.jid);
+        expect(
+          store
+            .prepare(
+              "SELECT COUNT(*) AS total FROM scheduled_tasks WHERE execution_type='builtin'",
+            )
+            .get(),
+        ).toEqual({ total: 1 });
         await p.getByRole('button', { name: '暂停送达' }).click();
         await expect(p.getByRole('button', { name: '恢复送达' })).toBeVisible();
         await p.getByRole('button', { name: '恢复送达' }).click();
