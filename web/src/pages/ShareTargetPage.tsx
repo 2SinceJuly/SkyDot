@@ -12,6 +12,7 @@ import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { Label } from '../components/ui/label';
 import {
+  awaitShareAuthentication,
   incomingShare,
   readShareDraft,
   writeShareDraft,
@@ -42,6 +43,16 @@ export function ShareTargetPage() {
   }, [search, navigate]);
 
   const owner = useAuthStore((s) => s.user?.id);
+  const loginRequired = useAuthStore(
+    (s) =>
+      !s.checking &&
+      (!s.authenticated ||
+        s.user?.must_change_password ||
+        (s.user?.role === 'admin' && s.setupStatus?.needsSetup)),
+  );
+  useLayoutEffect(() => {
+    if (!search && loginRequired) awaitShareAuthentication();
+  }, [search, loginRequired]);
   if (captureError)
     return (
       <main className="p-6" role="alert">

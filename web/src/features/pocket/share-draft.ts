@@ -19,7 +19,7 @@ export function incomingShare(search: string): ShareDraft | null {
   if (!fields.length) return null;
   return {
     owner: null,
-    awaitingAuth: true,
+    awaitingAuth: false,
     content: [...new Set(fields)].join('\n\n'),
     note: '',
     profile: '',
@@ -53,17 +53,29 @@ export function writeShareDraft(draft: ShareDraft | null): void {
   }
 }
 
+// Only a guard or API login challenge from the share page requests a return.
+// Loading an unrelated deep link with a valid session must leave it alone.
+export function awaitShareAuthentication() {
+  const draft = readShareDraft();
+  if (!draft || draft.awaitingAuth) return;
+  try {
+    writeShareDraft({ ...draft, awaitingAuth: true });
+  } catch {
+    /* A blocked store must not interrupt authentication. */
+  }
+}
+
 // Bind a pending share as soon as an authenticated identity is known, including
 // during mandatory setup and password changes before the review screen opens.
 export function bindShareOwner(owner: string) {
   const draft = readShareDraft();
-  if (!draft) return;
+  if (!draft || draft.owner === owner) return;
   if (draft.owner !== null && draft.owner !== owner) {
     writeShareDraft(null);
     return;
   }
   try {
-    writeShareDraft({ ...draft, owner, awaitingAuth: true });
+    writeShareDraft({ ...draft, owner });
   } catch {
     // Never retain an unbound share after a storage error during sign-in.
     writeShareDraft(null);

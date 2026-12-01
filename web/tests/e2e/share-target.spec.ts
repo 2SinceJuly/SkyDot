@@ -101,6 +101,29 @@ test('the installed-app share action reviews, scopes and delivers external text 
     await page.reload();
     await expect(picker).toHaveValue(dot.profile.id);
     await expect(note).toHaveValue(guidance);
+    const deepLink = f.origin + '/goals?view=artifacts';
+    await page.goto(deepLink);
+    await expect(
+      page.getByRole('heading', { name: '我的工作', exact: true }),
+    ).toBeVisible();
+    await expect(page).toHaveURL(deepLink);
+    await page.goto(f.origin + '/share');
+    await expect(picker).toHaveValue(dot.profile.id);
+    await expect(note).toHaveValue(guidance);
+    expect(
+      (await page.request.post(f.origin + '/api/auth/logout')).ok(),
+    ).toBeTruthy();
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await expect(page).toHaveURL(f.origin + '/login');
+    await page.getByPlaceholder('请输入用户名').fill(f.credentials.username);
+    await page
+      .getByPlaceholder('请输入密码', { exact: true })
+      .fill(f.credentials.password);
+    await page.getByRole('button', { name: '登录', exact: true }).click();
+    await expect(page).toHaveURL(f.origin + '/share');
+    await expect(picker).toHaveValue(dot.profile.id);
+    await expect(note).toHaveValue(guidance);
+    expect(outgoing).toHaveLength(0);
     await evidence(page, 'desktop-light-review');
     const sibling = await context.newPage();
     await sibling.goto(f.origin + '/bots?profile=' + dot.profile.id);

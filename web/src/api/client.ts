@@ -1,3 +1,4 @@
+import { awaitShareAuthentication } from '../features/pocket/share-draft';
 import { replaceInApp, stripBasePath, withBasePath } from '../utils/url';
 
 const REQUEST_TIMEOUT_MS = 8000;
@@ -47,6 +48,7 @@ export async function apiFetch<T>(
   if (res.status === 401) {
     // Avoid redirect loop if already on the login page
     const currentPath = stripBasePath(window.location.pathname);
+    if (currentPath === '/share') awaitShareAuthentication();
     if (!currentPath.startsWith('/login')) {
       replaceInApp('/login');
     }
@@ -56,6 +58,7 @@ export async function apiFetch<T>(
     const body = await res.json().catch(() => ({}));
     if (res.status === 403 && body.code === 'PASSWORD_CHANGE_REQUIRED') {
       const currentPath = stripBasePath(window.location.pathname);
+      if (currentPath === '/share') awaitShareAuthentication();
       if (!currentPath.startsWith('/settings')) {
         replaceInApp('/settings');
       }
