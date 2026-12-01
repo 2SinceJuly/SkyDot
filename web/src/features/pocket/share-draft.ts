@@ -1,4 +1,5 @@
 import { APP_BASE } from '../../utils/url';
+import { discardShareImages } from './share-images';
 
 // A share belongs to this installed app and tab, independently of chat drafts.
 const key = 'skydot:share-draft:' + APP_BASE;
@@ -9,20 +10,33 @@ export interface ShareDraft {
   content: string;
   note: string;
   profile: string;
+  imageShare?: string;
+  selectedImages?: number[];
+  imagesInitialized?: boolean;
+  imageAttempted?: boolean;
+  imageError?: string;
 }
 
 export function incomingShare(search: string): ShareDraft | null {
   const params = new URLSearchParams(search);
+  const incomingId = params.get('imageShare');
+  const imageShare =
+    incomingId && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(incomingId)
+      ? incomingId
+      : undefined;
+  const imageError = params.get('imageError') || undefined;
   const fields = ['title', 'text', 'url']
     .map((name) => params.get(name)?.trim())
     .filter((value): value is string => !!value);
-  if (!fields.length) return null;
+  if (!fields.length && !imageShare && !imageError) return null;
   return {
     owner: null,
     awaitingAuth: false,
     content: [...new Set(fields)].join('\n\n'),
     note: '',
     profile: '',
+    ...(imageShare ? { imageShare } : {}),
+    ...(imageError ? { imageError } : {}),
   };
 }
 
@@ -43,6 +57,9 @@ export function readShareDraft(): ShareDraft | null {
 }
 
 export function writeShareDraft(draft: ShareDraft | null): void {
+  const previous = readShareDraft();
+  if (previous?.imageShare && previous.imageShare !== draft?.imageShare)
+    discardShareImages(previous.imageShare);
   if (draft) sessionStorage.setItem(key, JSON.stringify(draft));
   else {
     try {

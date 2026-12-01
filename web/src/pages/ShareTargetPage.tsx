@@ -23,6 +23,34 @@ import { useChatStore } from '../stores/chat';
 import type { AgentProfile, GroupInfo } from '../types';
 import { chooseBotWorkspace } from '../utils/bot-entry';
 import { useTheme } from '../hooks/useTheme';
+import {
+  loadShareImages,
+  imageAttachment,
+  type LocalImageShare,
+} from '../features/pocket/share-images';
+
+const imageErrors: Record<string, string> = {
+  format: '请选择 PNG、JPEG 或 WebP 图片重新分享。',
+  size: '每张图片最多 4 MB，每次最多 4 张、合计 8 MB。请减少选择后重试。',
+  auth: '请先登录 SkyDot，再从原应用重新选择图片分享。',
+  unavailable: '图片未能暂存在此设备。请打开已安装的应用，再从原应用重新分享。',
+};
+
+function SharedImage({ file }: { file: File }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    const next = URL.createObjectURL(file);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [file]);
+  return url ? (
+    <img
+      src={url}
+      alt={file.name}
+      className="h-24 w-full rounded-lg bg-muted object-contain"
+    />
+  ) : null;
+}
 
 export function ShareTargetPage() {
   const { search } = useLocation();
@@ -79,6 +107,41 @@ function ShareReview({ owner }: { owner: string }) {
   const hasDraft = !!draft;
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
+  const [batch, setBatch] = useState<LocalImageShare | null>(null);
+  const [imageProblem, setImageProblem] = useState('');
+  const imageId = draft?.imageShare;
+  useEffect(() => {
+    let live = true;
+    setBatch(null);
+    setImageProblem('');
+    if (imageId)
+      void loadShareImages(imageId, owner)
+        .then((value) => {
+          if (!live) return;
+          setBatch(value);
+          setDraft((previous) => {
+            if (previous?.imageShare !== value.id || previous.imagesInitialized)
+              return previous;
+            return {
+              ...previous,
+              imagesInitialized: true,
+              content: value.content,
+              selectedImages: value.images.map((_, index) => index),
+            };
+          });
+        })
+        .catch((reason) => {
+          if (live)
+            setImageProblem(
+              reason instanceof Error
+                ? reason.message
+                : '读取图片失败，请重试。',
+            );
+        });
+    return () => {
+      live = false;
+    };
+  }, [imageId, owner, revision]);
   const inFlight = useRef(false);
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -155,15 +218,21 @@ function ShareReview({ owner }: { owner: string }) {
   const profile = draft?.profile || choices.find((p) => p.is_default)?.id || '';
   const selected = choices.find((p) => p.id === profile);
   const content = draft?.content.trim() ?? '';
+  const kept = draft?.selectedImages ?? [];
+  const canSend =
+    !!(content || kept.length) &&
+    (!imageId || (batch?.id === imageId && draft?.imagesInitialized)) &&
+    !draft?.imageError;
   const note = draft?.note.trim();
   const message =
-    '分享内容\n' + content + (note ? '\n\n我的说明\n' + note : '');
+    (content ? '分享内容\n' + content : '分享图片') +
+    (note ? '\n\n我的说明\n' + note : '');
   const tooLong = message.length > 64 * 1024;
   const update = (changes: Partial<ShareDraft>) =>
     setDraft((prev) => (prev ? { ...prev, ...changes } : prev));
 
   async function send() {
-    if (!selected || !draft || !content || tooLong || inFlight.current) return;
+    if (!selected || !draft || !canSend || tooLong || inFlight.current) return;
     inFlight.current = true;
     setSending(true);
     setError('');
@@ -174,12 +243,14 @@ function ShareReview({ owner }: { owner: string }) {
           owner_user_id: string;
           profile_id: string;
           session_kind: string;
+          accepts_images?: boolean;
           folder: string;
         };
       }>(
         '/api/agent-profiles/' +
           encodeURIComponent(selected.id) +
-          '/chat-entry',
+          '/chat-entry' +
+          (imageId && kept.length ? '?attachment=image' : ''),
       );
       if (!mounted.current) return;
       if (
@@ -191,12 +262,26 @@ function ShareReview({ owner }: { owner: string }) {
       ) {
         throw new Error('这个 Dot 的对话入口已变化，请重新选择。');
       }
+      let attachments;
+      if (imageId && kept.length) {
+        if (!destination.accepts_images)
+          throw new Error(
+            '这个 Dot 的主对话只接收文字，请更换 Dot 或移除图片后发送。',
+          );
+        const current = await loadShareImages(imageId, owner);
+        attachments = await Promise.all(
+          kept.map((index) => imageAttachment(current.images[index])),
+        );
+        if (!mounted.current || useAuthStore.getState().user?.id !== owner)
+          return;
+        update({ imageAttempted: true });
+      }
       const ok = await useChatStore
         .getState()
         .sendMessage(
           destination.workspace_jid,
           message,
-          undefined,
+          attachments,
           'queue',
           selected.id,
         );
@@ -228,7 +313,20 @@ function ShareReview({ owner }: { owner: string }) {
   return (
     <main className="mx-auto flex h-dvh max-w-xl flex-col gap-5 overflow-y-auto bg-background px-5 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))] text-foreground sm:py-16">
       <h1 className="text-2xl font-semibold tracking-tight">分享给 Dot</h1>
-      {!draft ? (
+      {draft?.imageError ? (
+        <div className="space-y-4">
+          <p role="alert">
+            {imageErrors[draft.imageError] || imageErrors.unavailable}
+          </p>
+          <Link
+            className="text-primary underline"
+            to="/bots"
+            onClick={() => writeShareDraft(null)}
+          >
+            打开我的 Dot
+          </Link>
+        </div>
+      ) : !draft ? (
         <div className="space-y-4">
           <p>没有待发送的内容。请在其他应用的共享菜单中选择 SkyDot。</p>
           <Link className="text-primary underline" to="/bots">
@@ -250,7 +348,7 @@ function ShareReview({ owner }: { owner: string }) {
               className="min-h-11 w-full rounded-lg border border-border bg-background px-3 text-sm"
               value={profile}
               onChange={(e) => update({ profile: e.target.value })}
-              disabled={loading || sending}
+              disabled={loading || sending || draft.imageAttempted}
             >
               <option value="">{loading ? '正在加载…' : '选择 Dot'}</option>
               {choices.map((p) => (
@@ -265,6 +363,57 @@ function ShareReview({ owner }: { owner: string }) {
               </p>
             )}
           </div>
+          {imageId && (
+            <section aria-label="分享图片" className="space-y-2">
+              <h2 className="text-sm font-medium">
+                分享图片{batch && '（' + kept.length + ' 张）'}
+              </h2>
+              {imageProblem ? (
+                <div role="alert">
+                  <p>{imageProblem}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setRevision((n) => n + 1)}
+                  >
+                    重试读取
+                  </Button>
+                </div>
+              ) : !batch ? (
+                <p role="status">正在读取本机图片…</p>
+              ) : (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {kept.map((index) => {
+                    const file = batch.images[index];
+                    if (!file) return null;
+                    return (
+                      <figure key={index} className="min-w-0">
+                        <SharedImage file={file} />
+                        <figcaption className="break-all pt-1 text-xs">
+                          {file.name}
+                        </figcaption>
+                        <button
+                          type="button"
+                          disabled={sending || draft.imageAttempted}
+                          aria-label={'移除 ' + file.name}
+                          className="min-h-9 text-xs text-muted-foreground underline underline-offset-2"
+                          onClick={() =>
+                            update({
+                              selectedImages: kept.filter(
+                                (item) => item !== index,
+                              ),
+                            })
+                          }
+                        >
+                          移除
+                        </button>
+                      </figure>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
           <div className="space-y-2">
             <Label htmlFor="share-content">分享内容</Label>
             <Textarea
@@ -272,7 +421,11 @@ function ShareReview({ owner }: { owner: string }) {
               rows={5}
               value={draft.content}
               onChange={(e) => update({ content: e.target.value })}
-              disabled={sending}
+              disabled={
+                sending ||
+                draft.imageAttempted ||
+                (!!imageId && !draft.imagesInitialized)
+              }
             />
           </div>
           <div className="space-y-2">
@@ -282,7 +435,7 @@ function ShareReview({ owner }: { owner: string }) {
               rows={2}
               value={draft.note}
               onChange={(e) => update({ note: e.target.value })}
-              disabled={sending}
+              disabled={sending || draft.imageAttempted}
             />
           </div>
           {tooLong && (
@@ -331,7 +484,7 @@ function ShareReview({ owner }: { owner: string }) {
             <Button
               type="submit"
               className="min-h-11"
-              disabled={loading || sending || !selected || !content || tooLong}
+              disabled={loading || sending || !selected || !canSend || tooLong}
             >
               {sending ? '正在发送…' : '发送'}
             </Button>

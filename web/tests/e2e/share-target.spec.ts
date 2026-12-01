@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { botHandoffHttpFixture } from '../../../tests/helpers/bot-handoff-http-fixture';
+import { submitShare } from '../helpers/submit-share';
 
 test('the installed-app share action reviews, scopes and delivers external text to the chosen Dot', async ({
   browser,
@@ -68,22 +69,29 @@ test('the installed-app share action reviews, scopes and delivers external text 
     const manifest = JSON.parse(data!);
     expect(manifest.launch_handler.client_mode).toBe('navigate-new');
     const target = manifest.share_target;
-    expect(target.method).toBe('GET');
-    expect(target.params).toEqual({ title: 'title', text: 'text', url: 'url' });
+    expect(target.method).toBe('POST');
+    expect(target.enctype).toBe('multipart/form-data');
+    expect(target.params).toMatchObject({
+      title: 'title',
+      text: 'text',
+      url: 'url',
+      files: [
+        { name: 'images', accept: ['image/jpeg', 'image/png', 'image/webp'] },
+      ],
+    });
     const launch = new URL(target.action, url);
-    expect(launch.pathname).toBe('/share');
+    expect(launch.pathname).toBe('/share-inbox/receive');
     expect(
       new URL(target.action, 'https://example.test/mini/manifest.webmanifest')
         .pathname,
-    ).toBe('/mini/share');
+    ).toBe('/mini/share-inbox/receive');
     const sharedUrl = 'https://example.org/research?a=1&b=2';
     const title = '读书会参考资料';
-    launch.search = new URLSearchParams({
+    await submitShare(page, launch.href, {
       title,
       text: sharedUrl,
       url: sharedUrl,
-    }).toString();
-    await page.goto(launch.href);
+    });
     await expect(page).toHaveURL(f.origin + '/login');
     await page.getByPlaceholder('请输入用户名').fill(f.credentials.username);
     await page
@@ -200,14 +208,14 @@ test('the installed-app share action reviews, scopes and delivers external text 
     await expect(composer).toHaveValue('这是一条独立的会话草稿');
     await page.goto(f.origin + '/share');
     await expect(page.getByText(/没有待发送的内容/)).toBeVisible();
-    launch.search = new URLSearchParams({ text: '/clear' }).toString();
-    await page.goto(launch.href);
+    const directShare = new URL('/share?text=%2Fclear', f.origin).href;
+    await page.goto(directShare);
     await expect(content).toHaveValue('/clear');
     await page.getByRole('button', { name: '取消' }).click();
     await expect(page).not.toHaveURL(f.origin + '/share');
     await page.goto(f.origin + '/share');
     await expect(page.getByText(/没有待发送的内容/)).toBeVisible();
-    await page.goto(launch.href);
+    await page.goto(directShare);
     await expect(content).toHaveValue('/clear');
     const second = {
       username: 'share_other_owner',
