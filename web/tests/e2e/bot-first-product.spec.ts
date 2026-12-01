@@ -16,9 +16,7 @@ for (const base of ['', '/mini']) {
   }) => {
     test.setTimeout(150000);
     const repository = fileURLToPath(new URL('../../../', import.meta.url));
-    const root = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'skydot-bot-product-'),
-    );
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skydot-bot-product-'));
     const desktop = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       isMobile: false,
@@ -287,6 +285,28 @@ for (const base of ['', '/mini']) {
       ).toBeVisible();
       await expect(computer).toHaveURL(/\/chat\/[^?]+\?bot=/);
       expect(models).toBe(0);
+      if (base) {
+        const cdp = await desktop.newCDPSession(computer);
+        const manifest = await cdp.send('Page.getAppManifest');
+        const action = new URL(
+          JSON.parse(manifest.data!).share_target.action,
+          manifest.url,
+        );
+        expect(action.href).toBe(origin + '/share');
+        action.searchParams.set('text', 'Subpath share review');
+        await computer.goto(action.href);
+        await expect(computer).toHaveURL(origin + '/share');
+        await expect(computer.locator('#share-content')).toHaveValue(
+          'Subpath share review',
+        );
+        await expect(
+          computer.getByRole('button', { name: '发送', exact: true }),
+        ).toBeEnabled();
+        await computer
+          .getByRole('button', { name: '取消', exact: true })
+          .click();
+        expect(models).toBe(0);
+      }
       await computer.goto(`${origin}/bots?view=team`);
       const chiefDetails = computer.getByRole('button', {
         name: 'SkyDot',
