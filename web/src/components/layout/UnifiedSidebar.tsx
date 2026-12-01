@@ -528,14 +528,14 @@ export function UnifiedSidebar({
                 ? collapsed
                   ? '展开侧栏'
                   : '收起侧栏'
-                : '浏览 Dot 和对话'
+                : 'Dot 和对话'
             }
             aria-expanded={onToggleCollapse ? !collapsed : undefined}
             aria-haspopup={onToggleCollapse ? undefined : 'dialog'}
           >
             <PanelLeftClose />
             <span className="nav-label">
-              {onToggleCollapse ? '收起侧栏' : '浏览 Dot 和对话'}
+              {onToggleCollapse ? '收起侧栏' : 'Dot 和对话'}
             </span>
           </button>
 

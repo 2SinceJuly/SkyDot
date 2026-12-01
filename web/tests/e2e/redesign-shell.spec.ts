@@ -481,7 +481,7 @@ test('product shell preserves real Bot, Group, Goal and approval views on deskto
             .poll(async () => (await rail.boundingBox())?.width)
             .toBe(64);
           const toggle = page.getByRole('button', {
-            name: '浏览 Dot 和对话',
+            name: 'Dot 和对话',
             exact: true,
           });
           await toggle.click();
