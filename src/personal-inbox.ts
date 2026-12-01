@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type {
   ImapFlow,
   FetchMessageObject,
@@ -5,6 +6,10 @@ import type {
   MessageStructureObject,
 } from 'imapflow';
 
+export const mailboxAddress = z
+  .email()
+  .max(254)
+  .regex(/^[\x21-\x7e]+$/);
 const knownServers = [
   { id: 'imap.qq.com:993', label: 'QQ 邮箱' },
   { id: 'imap.gmail.com:993', label: 'Gmail' },
@@ -116,6 +121,15 @@ function clean(value: string | undefined, max: number) {
     .trim()
     .slice(0, max);
 }
+function replyAddresses(envelope: FetchMessageObject['envelope']) {
+  return [
+    ...new Set(
+      (envelope?.replyTo?.length ? envelope.replyTo : (envelope?.from ?? []))
+        .map((a) => a.address || '')
+        .filter((a) => mailboxAddress.safeParse(a).success),
+    ),
+  ].slice(0, 8);
+}
 function summarize(message: FetchMessageObject) {
   const envelope = message.envelope,
     address = envelope?.from?.[0];
@@ -207,7 +221,13 @@ export async function readMessage(
   if (!row || row.uid !== uid) throw new InboxError(404, '邮件已移动或删除。');
   for (const part of readableParts(row.bodyStructure)) {
     const result = await readBodyPart(client, uid, part);
-    if (result.body) return { ...summarize(row), ...result };
+    if (result.body) {
+      return {
+        ...summarize(row),
+        ...result,
+        replyTo: replyAddresses(row.envelope),
+      };
+    }
   }
   throw new InboxError(409, '这封邮件没有可读正文。');
 }

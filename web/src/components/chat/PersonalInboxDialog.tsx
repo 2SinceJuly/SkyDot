@@ -1,3 +1,4 @@
+import { MailboxReplyDraft } from './MailboxReplyDraft';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Mail, RefreshCw, Unplug } from 'lucide-react';
 import { api, type ApiError } from '../../api/client';
@@ -20,10 +21,15 @@ type MailSummary = {
   date: string | null;
   unread: boolean;
 };
-type MailPreview = MailSummary & { body: string; truncated: boolean };
+type MailPreview = MailSummary & {
+  body: string;
+  truncated: boolean;
+  replyTo: string[];
+};
 type MailList = { validity: string; messages: MailSummary[] };
 type Settings = {
   account: Account | null;
+  drafts: { version: number; grant: string | null };
   servers: { id: string; label: string }[];
 };
 const base = '/api/personal-inbox';
@@ -70,6 +76,7 @@ export function PersonalInboxDialog({
   onClose: () => void;
   onDraft: (text: string) => void;
 }) {
+  const [compose, setCompose] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [list, setList] = useState<MailList | null>(null);
   const [preview, setPreview] = useState<MailPreview | null>(null);
@@ -103,6 +110,7 @@ export function PersonalInboxDialog({
       accountId: account.id,
     });
     if (current(id)) {
+      setCompose(false);
       setList(next);
       setPreview(null);
     }
@@ -111,6 +119,7 @@ export function PersonalInboxDialog({
     void run(async (id) => {
       const next = await api.get<Settings>(base + '/account');
       if (!current(id)) return;
+      setCompose(false);
       setSettings(next);
       setServer(next.servers[0]?.id || '');
       setList(null);
@@ -128,13 +137,16 @@ export function PersonalInboxDialog({
     e.preventDefault();
     if (!settings || !server || !username || !password || busy) return;
     void run(async (id) => {
-      const next = await api.put<{ account: Account }>(base + '/account', {
+      const next = await api.put<{
+        account: Account;
+        drafts: Settings['drafts'];
+      }>(base + '/account', {
         server,
         username,
         password,
       });
       if (!current(id)) return;
-      setSettings({ ...settings, account: next.account });
+      setSettings({ ...settings, ...next });
       setPassword('');
       await fetchList(id, next.account);
     });
@@ -148,10 +160,30 @@ export function PersonalInboxDialog({
       );
       if (current(id) && settings) {
         setSettings({ ...settings, account: null });
+        setCompose(false);
         setPassword('');
         setUsername('');
         setPreview(null);
         setList(null);
+      }
+    });
+  }
+  function toggleDrafts() {
+    if (!settings?.account || busy) return;
+    const accountId = settings.account.id;
+    void run(async (id) => {
+      const next = await api.put<{ drafts: Settings['drafts'] }>(
+        base + '/drafts/grant',
+        {
+          jid,
+          accountId,
+          expectedVersion: settings.drafts.version,
+          enabled: !settings.drafts.grant,
+        },
+      );
+      if (current(id)) {
+        setSettings({ ...settings, drafts: next.drafts });
+        setCompose(false);
       }
     });
   }
@@ -185,9 +217,11 @@ export function PersonalInboxDialog({
         <DialogHeader>
           <DialogTitle>个人邮箱</DialogTitle>
           <DialogDescription>
-            {settings?.account
-              ? '选择邮件并预览正文，再决定是否加入此 Dot 的输入草稿。'
-              : '连接只读 IMAP 收件箱，选择需要当前 Dot 帮忙处理的邮件。'}
+            {compose
+              ? '保存后可在邮件客户端继续编辑。'
+              : settings?.account
+                ? '选择一封邮件，预览正文或准备回复。'
+                : '连接只读 IMAP 收件箱，选择需要当前 Dot 帮忙处理的邮件。'}
           </DialogDescription>
         </DialogHeader>
         {settings &&
@@ -219,7 +253,44 @@ export function PersonalInboxDialog({
                   断开
                 </Button>
               </div>
-              {preview ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {settings.drafts.grant
+                    ? '已允许将审核后的回复保存到此邮箱。'
+                    : '当前仅允许读取个人邮箱。'}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={toggleDrafts}
+                >
+                  {settings.drafts.grant
+                    ? '撤销草稿写入'
+                    : '允许保存到邮箱草稿箱'}
+                </Button>
+              </div>
+              {preview && compose && list && settings.drafts.grant ? (
+                <MailboxReplyDraft
+                  key={
+                    settings.account.id +
+                    ':' +
+                    settings.drafts.grant +
+                    ':' +
+                    preview.uid
+                  }
+                  owner={owner}
+                  jid={jid}
+                  accountId={settings.account.id}
+                  grant={settings.drafts.grant}
+                  validity={list.validity}
+                  uid={preview.uid}
+                  replyTo={preview.replyTo}
+                  subject={preview.subject}
+                  onBack={() => setCompose(false)}
+                />
+              ) : preview ? (
                 <article className="min-w-0 space-y-3">
                   <Button
                     type="button"
@@ -250,6 +321,16 @@ export function PersonalInboxDialog({
                     </p>
                   )}
                   <div className="flex flex-wrap gap-2">
+                    {settings.drafts.grant && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => setCompose(true)}
+                      >
+                        写邮箱回复草稿
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       disabled={busy}
