@@ -28,7 +28,7 @@
 | `/api/channel-accounts`            | `src/routes/channel-accounts.ts`   | 多渠道账号                    |
 | `/api/config`                      | `src/routes/config.ts`             | Provider、系统与兼容渠道配置  |
 | `/api/tasks`                       | `src/routes/tasks.ts`              | 定时任务和运行                |
-| `/api/tasks/briefing/delivery` | `src/routes/briefing-delivery.ts` | 个人简报的定时私聊送达 |
+| `/api/tasks/briefing/delivery`     | `src/routes/briefing-delivery.ts`  | 个人简报的定时私聊送达        |
 | `/api/goals`                       | `src/routes/goals.ts`              | Personal Goal 与关联任务控制  |
 | `/api/team-overview`               | `src/routes/team-overview.ts`      | 本人的团队、目标与待处理快照  |
 | `/api/github-goals`                | `src/routes/github-triggers.ts`    | 签名 GitHub 事件与例行任务    |
