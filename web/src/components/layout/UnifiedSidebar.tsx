@@ -58,7 +58,7 @@ import { useDeleteWorkspace } from '../../hooks/useDeleteWorkspace';
 
 interface UnifiedSidebarProps {
   collapsed: boolean;
-  onToggleCollapse: () => void;
+  onToggleCollapse?: () => void;
 }
 
 export function UnifiedSidebar({
@@ -521,17 +521,22 @@ export function UnifiedSidebar({
           )}
           <button
             type="button"
-            onClick={() =>
-              !window.matchMedia('(min-width: 1101px)').matches && quickBot
-                ? quickBot.browse()
-                : onToggleCollapse()
-            }
+            onClick={onToggleCollapse ?? quickBot?.browse}
             className="product-nav-link"
-            aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
-            aria-expanded={!collapsed}
+            aria-label={
+              onToggleCollapse
+                ? collapsed
+                  ? '展开侧栏'
+                  : '收起侧栏'
+                : 'Dot 和对话'
+            }
+            aria-expanded={onToggleCollapse ? !collapsed : undefined}
+            aria-haspopup={onToggleCollapse ? undefined : 'dialog'}
           >
             <PanelLeftClose />
-            <span className="nav-label">收起侧栏</span>
+            <span className="nav-label">
+              {onToggleCollapse ? '收起侧栏' : 'Dot 和对话'}
+            </span>
           </button>
 
           {/* Expanded rail already gives the remaining height to its list. */}
