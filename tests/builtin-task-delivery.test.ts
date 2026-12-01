@@ -1,3 +1,6 @@
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { WebSocket, WebSocketServer } from 'ws';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -261,4 +264,61 @@ test('a state write failure rolls back the receipt, message and terminal before 
   });
   expect(repeated?.created).toBe(false);
   expect(db.getTaskById(input.id)?.next_run).not.toBe(input.nextRun);
+});
+
+test('a socket for a successor never receives the previous owner’s committed private text', async () => {
+  const { broadcastNewMessage } = await import('../src/web-broadcast.js');
+  const { wsClients } = await import('../src/web-context.js');
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const connected = once(server, 'connection');
+  const client = new WebSocket(
+    'ws://127.0.0.1:' + (server.address() as AddressInfo).port,
+  );
+  const [serverSocket] = await connected;
+  await once(client, 'open');
+  const jid = 'web:change-before-broadcast';
+  try {
+    db.createUserSession({
+      id: 'successor-session',
+      user_id: 'B',
+      created_at: date(),
+      last_active_at: date(),
+      expires_at: date(60000),
+      ip_address: null,
+      user_agent: null,
+    });
+    wsClients.set(serverSocket, {
+      sessionId: 'successor-session',
+      userId: 'B',
+      role: 'member',
+    });
+    db.setRegisteredGroup(jid, group('A', 'change-before-broadcast'));
+    const previous = {
+      id: 'prior',
+      chat_jid: jid,
+      sender: 'assistant',
+      sender_name: 'Dot',
+      content: 'private A',
+      timestamp: date(),
+      is_from_me: true,
+    };
+    db.setRegisteredGroup(jid, group('B', 'change-before-broadcast'));
+    const next = once(client, 'message');
+    broadcastNewMessage(jid, previous, undefined, undefined, 'A');
+    broadcastNewMessage(
+      jid,
+      { ...previous, id: 'own', content: 'private B' },
+      undefined,
+      undefined,
+      'B',
+    );
+    const [frame] = await next;
+    expect(JSON.parse(frame.toString()).message.content).toBe('private B');
+  } finally {
+    wsClients.delete(serverSocket);
+    client.terminate();
+    serverSocket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

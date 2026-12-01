@@ -139,6 +139,7 @@ export function broadcastNewMessage(
   msg: NewMessage & { is_from_me?: boolean },
   agentId?: string,
   source?: string,
+  privateOwnerId?: string,
 ): void {
   // For virtual JIDs like "web:xxx#agent:yyy", extract base JID and agentId
   let baseChatJid = chatJid;
@@ -150,6 +151,9 @@ export function broadcastNewMessage(
   }
   const jid = normalizeHomeJid(baseChatJid);
   const allowedUserIds = getGroupAllowedUserIds(baseChatJid);
+  // Another process may transfer the workspace between a private message's
+  // SQLite commit and this WebSocket projection.
+  if (privateOwnerId && !allowedUserIds?.has(privateOwnerId)) return;
   const wsMsg: WsMessageOut = {
     type: 'new_message',
     chatJid: jid,
@@ -157,7 +161,11 @@ export function broadcastNewMessage(
     ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
     ...(source ? { source } : {}),
   };
-  safeBroadcast(wsMsg, isHostGroupJid(baseChatJid), allowedUserIds);
+  safeBroadcast(
+    wsMsg,
+    isHostGroupJid(baseChatJid),
+    privateOwnerId ? new Set([privateOwnerId]) : allowedUserIds,
+  );
 }
 
 export function broadcastFollowUpUpdate(
