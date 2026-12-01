@@ -37,6 +37,10 @@ test('Chief/team selection distinguishes query view and does not confuse similar
   expect(productNavActive('/bots', '/bots', '?view=team')).toBe(false);
   expect(productNavActive('/bots?view=team', '/bots', '?view=team')).toBe(true);
   expect(productNavActive('/bot-groups', '/bot-groups/owned', '')).toBe(true);
+  expect(productNavActive('/tasks', '/tasks/briefing', '')).toBe(true);
+  expect(productNavActive('/tasks?view=attention', '/tasks/briefing', '')).toBe(
+    false,
+  );
   expect(productNavActive('/chat', '/chat-other', '')).toBe(false);
 });
 

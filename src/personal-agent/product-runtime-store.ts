@@ -595,16 +595,25 @@ function attentionDotName(name: unknown): string {
 }
 
 /** Runs that are blocked or waiting for a person. Does not enable Goals. */
-export function listOwnerAttention(ownerId: string): OwnerAttentionItem[] {
+export function listOwnerAttention(
+  ownerId: string,
+  canReadWorkspace?: (jid: string, folder: string) => boolean,
+): OwnerAttentionItem[] {
   const items: OwnerAttentionItem[] = [];
   const push = (row: {
     id: string;
     session_id: string;
+    workspace_jid: string;
     group_folder: string;
     name: string | null;
     summary: string;
     kind: 'approval' | 'blocked';
   }) => {
+    if (
+      canReadWorkspace &&
+      !canReadWorkspace(row.workspace_jid, row.group_folder)
+    )
+      return;
     const dot = attentionDotName(row.name);
     items.push({
       id: row.id,
@@ -617,7 +626,7 @@ export function listOwnerAttention(ownerId: string): OwnerAttentionItem[] {
   try {
     const mcp = db()
       .prepare(
-        `SELECT c.id, c.session_id, r.group_folder, a.name
+        `SELECT c.id, c.session_id, r.workspace_jid, r.group_folder, a.name
          FROM product_mcp_calls c
          JOIN product_session_runtimes r ON r.session_id=c.session_id
          LEFT JOIN agents a ON a.id=r.session_id
@@ -627,6 +636,7 @@ export function listOwnerAttention(ownerId: string): OwnerAttentionItem[] {
       .all(ownerId) as {
       id: string;
       session_id: string;
+      workspace_jid: string;
       group_folder: string;
       name: string | null;
     }[];
@@ -642,7 +652,7 @@ export function listOwnerAttention(ownerId: string): OwnerAttentionItem[] {
   try {
     const artifacts = db()
       .prepare(
-        `SELECT p.id, p.session_id, r.group_folder, a.name
+        `SELECT p.id, p.session_id, r.workspace_jid, r.group_folder, a.name
          FROM product_approvals p
          JOIN product_session_runtimes r ON r.session_id=p.session_id
          LEFT JOIN agents a ON a.id=r.session_id
@@ -652,6 +662,7 @@ export function listOwnerAttention(ownerId: string): OwnerAttentionItem[] {
       .all(ownerId) as {
       id: string;
       session_id: string;
+      workspace_jid: string;
       group_folder: string;
       name: string | null;
     }[];
@@ -667,7 +678,7 @@ export function listOwnerAttention(ownerId: string): OwnerAttentionItem[] {
   try {
     const blocked = db()
       .prepare(
-        `SELECT r.session_id, r.group_folder, a.name
+        `SELECT r.session_id, r.workspace_jid, r.group_folder, a.name
          FROM product_session_runtimes r
          LEFT JOIN agents a ON a.id=r.session_id
          WHERE r.owner_user_id=? AND r.state='blocked'
@@ -675,12 +686,14 @@ export function listOwnerAttention(ownerId: string): OwnerAttentionItem[] {
       )
       .all(ownerId) as {
       session_id: string;
+      workspace_jid: string;
       group_folder: string;
       name: string | null;
     }[];
     for (const row of blocked)
       push({
         id: `blocked:${row.session_id}`,
+        workspace_jid: row.workspace_jid,
         session_id: row.session_id,
         group_folder: row.group_folder,
         name: row.name,
