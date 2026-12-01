@@ -185,7 +185,11 @@ export function ActionItemsDialog({
                     {draft?.taskId ? (
                       <Link
                         className="inline-flex min-h-10 items-center text-sm font-medium text-primary underline"
-                        to={'/tasks?task=' + encodeURIComponent(draft.taskId)}
+                        to={
+                          '/tasks?task=' +
+                          encodeURIComponent(draft.taskId) +
+                          '&from=conversation'
+                        }
                       >
                         查看已创建的任务
                       </Link>

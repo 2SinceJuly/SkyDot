@@ -60,6 +60,7 @@ export function TasksPage() {
   const [searchParams] = useSearchParams();
   const attentionView = searchParams.get('view') === 'attention';
   const selectedId = searchParams.get('task');
+  const fromConversation = searchParams.get('from') === 'conversation';
   const [loadedFor, setLoadedFor] = useState<string>();
 
   useEffect(() => {
@@ -428,10 +429,10 @@ export function TasksPage() {
     return (
       <div className="mx-auto w-full max-w-3xl space-y-4 p-4 sm:p-6">
         <Link
-          to="/tasks/briefing"
+          to={fromConversation ? '/tasks' : '/tasks/briefing'}
           className="inline-flex min-h-10 items-center text-sm text-muted-foreground"
         >
-          返回今日简报
+          {fromConversation ? '全部定时任务' : '返回今日简报'}
         </Link>
         {loadedFor !== user?.id || (loading && !task) ? (
           <SkeletonCardList count={1} />

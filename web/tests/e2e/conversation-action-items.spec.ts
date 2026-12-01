@@ -149,6 +149,10 @@ test('a reviewed line from a real conversation becomes one task with a live priv
       f.origin,
     ).searchParams.get('task')!;
     await detail.click();
+    await expect(p.getByRole('link', { name: '全部定时任务' })).toHaveAttribute(
+      'href',
+      '/tasks',
+    );
     await p.getByRole('button', { name: '查看消息原文' }).click();
     const quote = p.getByRole('dialog', { name: '行动项的消息原文' });
     await expect(

@@ -55,7 +55,7 @@ export function TaskMessageSource({ taskId }: { taskId: string }) {
         查看消息原文
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[85dvh] max-w-lg overflow-y-auto">
+        <DialogContent className="max-h-[85dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>行动项的消息原文</DialogTitle>
             <DialogDescription>
@@ -64,7 +64,9 @@ export function TaskMessageSource({ taskId }: { taskId: string }) {
                   ' · ' +
                   data.author +
                   ' · ' +
-                  new Date(data.timestamp).toLocaleString()
+                  new Date(data.timestamp).toLocaleString('zh-CN', {
+                    hour12: false,
+                  })
                 : '重新核对原对话中的文字'}
             </DialogDescription>
           </DialogHeader>
