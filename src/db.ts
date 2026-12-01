@@ -2849,7 +2849,7 @@ export function commitWebInputOnce(
   write: () => void,
 ):
   | ({ ok: true } & WebInputReceipt)
-  | { ok: false; status: 409; error: string }
+  | { ok: false; status: 409; error: string; code?: 'WEB_INPUT_CHANGED' }
   | undefined {
   return db.transaction(() => {
     const payload = { digest: request.digest, receipt };
@@ -2872,6 +2872,12 @@ export function commitWebInputOnce(
         return {
           ok: false as const,
           status: 409 as const,
+          ...(item.status === 'processed' &&
+          saved?.receipt &&
+          typeof saved.digest === 'string' &&
+          saved.digest !== request.digest
+            ? { code: 'WEB_INPUT_CHANGED' as const }
+            : {}),
           error: '该请求标识已处理，参数不同或回执已过期。',
         };
       }

@@ -578,7 +578,14 @@ app.post('/api/messages', authMiddleware, async (c) => {
         followUpBehavior,
         request,
       );
-  if (!result.ok) return c.json({ error: result.error }, result.status);
+  if (!result.ok)
+    return c.json(
+      {
+        error: result.error,
+        ...('code' in result ? { code: result.code } : {}),
+      },
+      result.status,
+    );
   const receipt = {
     messageId: result.messageId,
     timestamp: result.timestamp,
