@@ -16,6 +16,7 @@ export type DurableProgress = {
   toolStatus: string | null;
   retrying: boolean;
   pendingApprovals: number;
+  queueDigest?: string;
   failure?: DurableFailure | null;
 };
 

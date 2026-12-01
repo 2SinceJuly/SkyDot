@@ -4,6 +4,7 @@ import { BotIdentityAvatar } from '../common/BotIdentityAvatar';
 import {
   useEffect,
   useLayoutEffect,
+  type ReactNode,
   useRef,
   useState,
   useMemo,
@@ -40,6 +41,7 @@ import { useAuthStore } from '../../stores/auth';
 import type { InteractionMode } from '../../types';
 
 interface MessageListProps {
+  children?: ReactNode;
   messages: Message[];
   loading: boolean;
   hasMore: boolean;
@@ -90,6 +92,7 @@ const quickPrompts = [
 ];
 
 export function MessageList({
+  children,
   messages,
   loading,
   hasMore,
@@ -839,6 +842,7 @@ export function MessageList({
                 interactionMode={interactionMode}
               />
             ))}
+          {children}
         </div>
       </div>
 
