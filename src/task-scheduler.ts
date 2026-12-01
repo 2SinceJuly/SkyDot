@@ -1,5 +1,6 @@
 import { ChildProcess } from 'child_process';
 import { randomUUID } from 'node:crypto';
+import { executeBuiltinTask } from './builtin-tasks.js';
 import { CronExpressionParser } from 'cron-parser';
 import fs from 'fs';
 import path from 'path';
@@ -2811,6 +2812,31 @@ function executeClaimedTaskRun(
     });
     return;
   }
+  if (
+    claim.task_id.startsWith('builtin-') ||
+    claim.definition_snapshot.execution_type === 'builtin' ||
+    current.execution_type === 'builtin'
+  ) {
+    const controller = new AbortController();
+    const heartbeat = startTaskRunHeartbeat(claim, () => controller.abort());
+    const deadline = setTimeout(() => controller.abort(), 60_000);
+    deadline.unref?.();
+    trackDetachedSchedulerWork(
+      executeBuiltinTask(claim, controller.signal)
+        .catch(() =>
+          scheduleSafePrestartRetry(
+            claim,
+            'Private task temporarily unavailable',
+          ),
+        )
+        .finally(() => {
+          clearInterval(heartbeat);
+          clearTimeout(deadline);
+          armScheduler(0);
+        }),
+    );
+    return;
+  }
   const task = taskFromRunSnapshot(current, claim);
   const goalContext = claim.definition_snapshot.personal_goal;
   const goalWorkspace = goalContext
@@ -3124,6 +3150,7 @@ function materializeDueOccurrences(): void {
       continue;
     }
     const recurringMisfire =
+      task.execution_type !== 'builtin' &&
       task.schedule_type !== 'once' &&
       shouldSkipBackfill(scheduledFor, schedulerStartedAtMs);
     materializeTaskOccurrence({
@@ -3580,7 +3607,12 @@ export function triggerTaskNow(
   idempotencyKey?: string,
 ): { success: boolean; error?: string; runId?: string } {
   const task = getTaskById(taskId);
-  if (!task || task.deleted_at)
+  if (
+    !task ||
+    task.deleted_at ||
+    task.execution_type === 'builtin' ||
+    taskId.startsWith('builtin-')
+  )
     return { success: false, error: 'Task not found' };
   // A retry reads the original receipt even after its Goal spent its budget or
   // became paused. It must not be treated as a fresh execution request.
