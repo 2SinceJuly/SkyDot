@@ -375,6 +375,9 @@ Legacy 渠道 facade 位于 `/api/config/user-im/*`，涵盖飞书、Telegram、
 ## 定时任务
 
 - `GET|POST /api/tasks`
+- `GET /api/tasks/action-items?chatJid=…&messageId=…` 读取本人的私人 Web 对话或独立会话中的一条已保存正文，返回可选择的原文行、行号和校验摘要。单条正文最多 64 KiB，最多读取 500 行，单个行动项最多 1200 个字符。
+- 在 `POST /api/tasks` 中传入 `action_source: { chatJid, messageId, line, hash }`，以及核对过的 `prompt` 和将来的一次性执行时间，创建个人主工作区的独立任务。相同来源行重复提交返回已有任务。已进回收站的任务可以恢复。
+- `GET /api/tasks/:id/message-source` 复核任务及来源对话访问权、选中行摘要，返回该行和前后最多两行。来源变化或不可见时返回 404。
 - `GET /api/tasks/attention`：当前用户被阻断或等待确认的持久工作，不依赖 Personal Goals
 - `GET /api/tasks/briefing?tz=Asia%2FShanghai` 读取当前用户在设备时区的今日简报。返回 `asOf`、昨天起点 `since`、明天起点 `nextDay`，以及待处理工作 `attention`、每项任务最近的结束记录 `runs`、今日剩余安排 `upcoming`。三个同名可选页码参数均从 1 开始，各栏返回 `items`、`total`、`page`、`pages`。无效时区或页码返回 400。
 

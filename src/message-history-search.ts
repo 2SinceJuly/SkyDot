@@ -20,7 +20,7 @@ const plainReplyKinds = new Set([
 ]);
 const hiddenSenders = new Set(['system', 'skydot-system']);
 
-function transcriptText(row: SearchHistoryRow): string {
+export function transcriptText(row: SearchHistoryRow): string {
   if (
     !row.content ||
     !row.sender ||

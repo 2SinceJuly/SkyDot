@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Copy,
+  ListChecks,
   FileText,
   ImageDown,
   Trash2,
@@ -20,6 +21,7 @@ interface MessageContextMenuProps {
   chatJid?: string;
   messageId?: string;
   onShareImage?: () => void;
+  onActionItems?: () => void;
   onDetails?: () => void;
   allowFeedback?: boolean;
 }
@@ -31,6 +33,7 @@ export function MessageContextMenu({
   chatJid,
   messageId,
   onShareImage,
+  onActionItems,
   onDetails,
   allowFeedback,
 }: MessageContextMenuProps) {
@@ -159,6 +162,19 @@ export function MessageContextMenu({
             </button>
             <div className="mx-3 my-0.5 border-t border-border" />
           </>
+        )}
+        {onActionItems && (
+          <button
+            type="button"
+            className="flex min-h-11 w-full items-center gap-3 px-4 text-sm hover:bg-muted"
+            onClick={() => {
+              onClose();
+              onActionItems();
+            }}
+          >
+            <ListChecks className="h-4 w-4" />
+            提取行动项
+          </button>
         )}
         {onDetails && (
           <button

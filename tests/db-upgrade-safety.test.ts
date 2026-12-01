@@ -243,6 +243,7 @@ describe('schema version head', () => {
     // v107 stores a sanitized terminal failure on Durable product inputs.
     // v108 adds opt-in Web Push registrations for individual Dot completions.
     // v109 adds a nullable IANA zone to task definitions and retains existing cursors.
-    expect(db.CURRENT_SCHEMA_VERSION).toBe(109);
+    // v110 adds live, owner-checked conversation citations for confirmed tasks.
+    expect(db.CURRENT_SCHEMA_VERSION).toBe(110);
   });
 });
