@@ -15399,14 +15399,15 @@ async function processAgentConversation(
         agentChannelTurnRuntimes.set(inputTurnId, nextRuntime);
         agentChannelOutboxScopesByInput.set(inputTurnId, nextScope);
       }
-      const exactInputs = coveredInputs?.length
-        ? coveredInputs
-        : [
-            {
-              id: inputCursor?.id ?? inputTurnId,
-              sourceJid: newSourceJid ?? undefined,
-            },
-          ];
+      const exactInputs =
+        coveredInputs && coveredInputs.length > 0
+          ? coveredInputs
+          : [
+              {
+                id: inputCursor?.id ?? inputTurnId,
+                sourceJid: newSourceJid ?? undefined,
+              },
+            ];
       const exactInputIds = [...new Set(exactInputs.map((input) => input.id))];
       admittedWarmAgentInputs.set(inputTurnId, {
         inputMessageIds: exactInputIds,
