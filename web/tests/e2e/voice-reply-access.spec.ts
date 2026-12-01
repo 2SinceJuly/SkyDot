@@ -4,6 +4,63 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from '@playwright/test';
 import { botHandoffHttpFixture } from '../../../tests/helpers/bot-handoff-http-fixture';
 
+test('a browser without local recording keeps its typed conversation and requests no audio', async ({
+  browser,
+}) => {
+  test.setTimeout(75_000);
+  const f = await botHandoffHttpFixture();
+  try {
+    await f.json(
+      await f.call('/api/config/system', 'PUT', { providerSetupSkipped: true }),
+    );
+    const dot = await f.json<{ folder: string }>(
+      await f.call('/api/agent-profiles/quick-create', 'POST', {
+        name: '文字助手',
+        request_id: randomUUID(),
+        avatar_shape: 'star',
+        avatar_color: '#3b82f6',
+      }),
+    );
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+    });
+    try {
+      await context.addInitScript(() =>
+        Object.defineProperty(window, 'MediaRecorder', { value: undefined }),
+      );
+      await context.request.post(f.origin + '/api/auth/login', {
+        data: f.credentials,
+      });
+      const page = await context.newPage();
+      const writes: string[] = [];
+      page.on('request', (r) => {
+        if (
+          r.url().includes('/dictation/models/') ||
+          (r.method() === 'POST' && /\/messages$|\/sessions$/.test(r.url()))
+        )
+          writes.push(r.url());
+      });
+      await page.goto(f.origin + '/chat/' + dot.folder);
+      const input = page.getByRole('textbox', { name: '消息内容' });
+      await input.fill('等待确认的草稿');
+      await page.locator('details.chat-technical-summary > summary').click();
+      await page.getByRole('button', { name: '语音对话', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toContainText('当前浏览器无法在本机录音识别');
+      await expect(
+        dialog.getByRole('button', { name: '开始语音对话' }),
+      ).toHaveCount(0);
+      await dialog.getByRole('button', { name: '返回聊天' }).click();
+      await expect(input).toHaveValue('等待确认的草稿');
+      expect(writes).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  } finally {
+    await f.dispose();
+  }
+});
+
 test('voice receipts select only the final answer to a visible stored input', async ({
   browser,
 }) => {
