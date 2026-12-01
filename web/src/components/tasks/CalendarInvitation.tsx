@@ -176,7 +176,7 @@ export function CalendarInvitation({
                   return;
                 }
                 onChoose(
-                  `请提醒我参加以下会议。\n会议名称：${selected.title}\n会议开始：${format(selected.start)}（${localZone()}）`,
+                  `提醒我参加「${selected.title}」\n会议开始：${format(selected.start)}（${localZone()}）`,
                   reminder,
                 );
               }}

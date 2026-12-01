@@ -101,6 +101,9 @@ test('turns just the chosen calendar meeting into an editable task in its chosen
           .click();
         const prompt = page.getByPlaceholder('输入任务的提示词...');
         await expect(prompt).toHaveValue(/跨区会议/);
+        expect((await prompt.inputValue()).split('\n')[0]).toBe(
+          '提醒我参加「跨区会议」',
+        );
         expect(await prompt.inputValue()).not.toMatch(/家庭约会|这段资料/);
         if (width === 1440) {
           await page
@@ -122,7 +125,8 @@ test('turns just the chosen calendar meeting into an editable task in its chosen
           .filter({ hasText: '默认工作区' });
         await target.click();
         await page.getByRole('option').filter({ hasText: '会议助理' }).click();
-        await prompt.fill('提醒我参加跨区会议 ' + width);
+        if (width === 1440) await prompt.fill('提醒我参加跨区会议 ' + width);
+        const confirmedPrompt = await prompt.inputValue();
         const save = page
           .locator('form')
           .getByRole('button', { name: '创建任务', exact: true });
@@ -149,8 +153,12 @@ test('turns just the chosen calendar meeting into an editable task in its chosen
         expect(tasks.find((t) => t.id === taskId)).toMatchObject({
           chat_jid: dot.jid,
           next_run: new Date(start.getTime() - 5 * 60_000).toISOString(),
-          prompt: '提醒我参加跨区会议 ' + width,
+          prompt: confirmedPrompt,
         });
+        if (width === 390)
+          await expect(
+            page.getByText('提醒我参加「跨区会议」', { exact: true }).first(),
+          ).toBeVisible();
         expect(writes.join(' ')).not.toMatch(
           /家庭约会|这段资料|BEGIN:VCALENDAR/,
         );
