@@ -1,4 +1,12 @@
 const messages: Record<string, string> = {
+  BOT_GROUP_REPLY_SOURCE_UNAVAILABLE: '这条群聊发言已不可引用，请重新选择。',
+  BOT_GROUP_REPLY_MEMBER_CHANGED:
+    '接收成员已变化，请刷新并重新选择接收的 Dot。',
+  BOT_GROUP_REPLY_AUTHORITY_CHANGED:
+    '你当前没有唤醒群成员的权限。请重新核对群聊权限。',
+  BOT_GROUP_REPLY_TOO_LONG: '加上引用后消息过长，请缩短正文再发送。',
+  BOT_GROUP_REPLY_WOULD_DISCUSS:
+    '这次发送会启动或加入多人讨论。若只想保存这条定向回复，请在群聊设置中关闭本次发送的 Dot 回复。',
   BOT_GROUP_FEEDBACK_CONFLICT: '反馈已更新，请刷新后重试。',
   GROUP_DISCUSSION_EMPTY_MODEL_OUTPUT:
     '模型没有返回可显示的正文，讨论已停止。请检查模型输出上限后重新发起。',

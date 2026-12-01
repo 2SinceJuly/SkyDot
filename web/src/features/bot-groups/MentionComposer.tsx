@@ -15,6 +15,7 @@ export function MentionComposer({
   bots,
   disabled,
   onSend,
+  directed = false,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -23,6 +24,7 @@ export function MentionComposer({
   bots: MentionBot[];
   disabled: boolean;
   onSend: () => void;
+  directed?: boolean;
 }) {
   const desktop = useMediaQuery('(min-width: 768px)');
   const input = useRef<HTMLTextAreaElement>(null),
@@ -52,7 +54,12 @@ export function MentionComposer({
         )
       : [];
   const shown =
-    !composing && !disabled && open && !!query && options.length > 0;
+    !directed &&
+    !composing &&
+    !disabled &&
+    open &&
+    !!query &&
+    options.length > 0;
   useLayoutEffect(() => {
     const element = container.current;
     const dock = element?.closest<HTMLElement>('[data-composer-dock]');
@@ -95,7 +102,9 @@ export function MentionComposer({
         id={listId + '-input'}
         ref={input}
         className="group-message-input"
-        placeholder="输入消息，使用 @ 选择 Dot…"
+        placeholder={
+          directed ? '输入对这条发言的回复…' : '输入消息，使用 @ 选择 Dot…'
+        }
         maxLength={16000}
         value={value}
         disabled={disabled}
@@ -186,7 +195,7 @@ export function MentionComposer({
           ))}
         </div>
       )}
-      {!!mentions.length && (
+      {!directed && !!mentions.length && (
         <div className="flex flex-wrap gap-2" aria-label="已选择 Dot">
           {mentions.map((id) => {
             const bot = bots.find((item) => item.id === id);
@@ -207,34 +216,38 @@ export function MentionComposer({
           })}
         </div>
       )}
-      <div className="group-composer-toolbar">
-        <button
-          type="button"
-          className="product-icon-action"
-          aria-label="提及 Dot"
-          disabled={disabled || mentions.length >= 2}
-          onClick={() => {
-            const start = input.current?.selectionStart ?? value.length,
-              end = input.current?.selectionEnd ?? start;
-            const prefix =
-              start > 0 && !/\s/.test(value[start - 1]) ? ' @' : '@';
-            const next = value.slice(0, start) + prefix + value.slice(end);
-            onChange(next);
-            onMentions(retainMentions(next, mentions, bots));
-            const cursor = start + prefix.length;
-            setCaret(cursor);
-            setActive(0);
-            setOpen(true);
-            requestAnimationFrame(() => {
-              input.current?.focus();
-              input.current?.setSelectionRange(cursor, cursor);
-            });
-          }}
-        >
-          @
-        </button>
-        <span className="text-xs text-muted-foreground">最多提及两个 Dot</span>
-      </div>
+      {!directed && (
+        <div className="group-composer-toolbar">
+          <button
+            type="button"
+            className="product-icon-action"
+            aria-label="提及 Dot"
+            disabled={disabled || mentions.length >= 2}
+            onClick={() => {
+              const start = input.current?.selectionStart ?? value.length,
+                end = input.current?.selectionEnd ?? start;
+              const prefix =
+                start > 0 && !/\s/.test(value[start - 1]) ? ' @' : '@';
+              const next = value.slice(0, start) + prefix + value.slice(end);
+              onChange(next);
+              onMentions(retainMentions(next, mentions, bots));
+              const cursor = start + prefix.length;
+              setCaret(cursor);
+              setActive(0);
+              setOpen(true);
+              requestAnimationFrame(() => {
+                input.current?.focus();
+                input.current?.setSelectionRange(cursor, cursor);
+              });
+            }}
+          >
+            @
+          </button>
+          <span className="text-xs text-muted-foreground">
+            最多提及两个 Dot
+          </span>
+        </div>
+      )}
     </div>
   );
 }
