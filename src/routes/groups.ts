@@ -51,6 +51,7 @@ import {
   storeMessageDirect,
   getMessagesPage,
   getMessagesAfter,
+  getConversationFinalReply,
   getLatestMessagePreviewPerChat,
   getMessagesPageMulti,
   getMessagesAfterMulti,
@@ -2384,6 +2385,16 @@ groupRoutes.get('/:jid/messages', authMiddleware, async (c) => {
   const before = c.req.query('before');
   const after = c.req.query('after');
   const agentIdParam = c.req.query('agentId');
+  const replyTo = c.req.query('replyTo');
+  if (
+    replyTo !== undefined &&
+    (!replyTo || replyTo.length > 180 || !agentIdParam)
+  ) {
+    return c.json(
+      { error: 'A conversation and valid message ID are required' },
+      400,
+    );
+  }
   const limitRaw = parseInt(c.req.query('limit') || '50', 10);
   const limit = Math.min(
     Number.isFinite(limitRaw) ? Math.max(1, limitRaw) : 50,
@@ -2398,6 +2409,8 @@ groupRoutes.get('/:jid/messages', authMiddleware, async (c) => {
     }
 
     const virtualJid = `${jid}#agent:${agentIdParam}`;
+    if (replyTo)
+      return c.json({ reply: getConversationFinalReply(virtualJid, replyTo) });
     if (after) {
       const messages = attachSessionWorkflowRuns(
         getMessagesAfter(virtualJid, after, limit),

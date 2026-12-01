@@ -85,6 +85,7 @@ import { CHANNEL_LABEL } from '../settings/channel-meta';
 import { getAgentProfileDisplayName } from '../../utils/agent-product';
 import { normalizeInteractionMode } from '../../lib/interaction-mode';
 import { WorkspaceInteractionModeDialog } from './WorkspaceInteractionModeDialog';
+import { VoiceCallDialog } from './VoiceCallDialog';
 
 /** Sentinel value for binding the main conversation (vs. a specific agent) */
 const MAIN_BINDING = '__main__' as const;
@@ -1107,7 +1108,7 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
     >
       <div className={cn('min-w-0 flex-1 flex-col', 'flex')}>
         {/* Header */}
-        <div className="flex items-center gap-3 px-6 py-4 max-lg:px-4 max-md:px-2 max-md:gap-1 max-lg:py-2.5 max-lg:bg-background/60 max-lg:backdrop-blur-xl max-lg:saturate-[1.8] max-lg:border-border/40">
+        <div className="relative z-10 flex items-center gap-3 px-6 py-4 max-lg:px-4 max-md:px-2 max-md:gap-1 max-lg:py-2.5 max-lg:bg-background/60 max-lg:backdrop-blur-xl max-lg:saturate-[1.8] max-lg:border-border/40">
           {onBack && (
             <button
               onClick={handleBackAction}
@@ -1156,6 +1157,24 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
             <details className="chat-technical-summary">
               <summary>对话详情</summary>
               <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                {currentUser &&
+                  canModifyWorkspaceConfig &&
+                  group.kind !== 'feishu' &&
+                  (group.agent_profile_id || group.is_my_home) && (
+                    <VoiceCallDialog
+                      key={
+                        currentUser.id +
+                        ':' +
+                        groupJid +
+                        ':' +
+                        (activeAgentTab ?? '')
+                      }
+                      owner={currentUser.id}
+                      jid={groupJid}
+                      folder={group.folder}
+                      name={agentProfileLabel}
+                    />
+                  )}
                 <span className="truncate">{contextSummary}</span>
                 {group.execution_mode && (
                   <>

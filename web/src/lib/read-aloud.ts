@@ -20,6 +20,7 @@ type Reading = {
   offset: number;
   utterance?: SpeechSynthesisUtterance;
   cleanup?: () => void;
+  onEnded?: () => void;
 };
 let active: Reading | null = null;
 
@@ -102,6 +103,7 @@ function speakChunk(reading: Reading) {
   const chunk = reading.chunks[reading.index];
   if (chunk === undefined) {
     stopReadAloud();
+    reading.onEnded?.();
     return;
   }
   const base = reading.offset;
@@ -154,7 +156,7 @@ function speakChunk(reading: Reading) {
   }
 }
 
-export function startReadAloud(id: string, text: string) {
+export function startReadAloud(id: string, text: string, onEnded?: () => void) {
   stopReadAloud();
   if (!text.trim()) {
     setPlayback(id, 'error', '这条回答没有可朗读的正文。');
@@ -170,6 +172,7 @@ export function startReadAloud(id: string, text: string) {
   const engine = window.speechSynthesis;
   const reading: Reading = {
     id,
+    onEnded,
     engine,
     chunks: speechChunks(text),
     index: 0,
