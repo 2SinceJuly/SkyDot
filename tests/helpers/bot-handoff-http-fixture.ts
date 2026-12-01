@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BotGroupSnapshot } from '../../src/bot-groups/types.js';
 
@@ -186,12 +186,16 @@ export async function botHandoffHttpFixture(
       | undefined;
     const requestedPort = port;
     const processStartedAt = Date.now();
+    const preloadSpecifier =
+      preload && path.isAbsolute(preload)
+        ? pathToFileURL(preload).href
+        : preload;
     child = spawn(
       process.execPath,
       [
         '--import',
-        path.join(repository, 'tests/helpers/announce-listening.mjs'),
-        ...(preload ? ['--import', preload] : []),
+        new URL('./announce-listening.mjs', import.meta.url).href,
+        ...(preloadSpecifier ? ['--import', preloadSpecifier] : []),
         path.join(repository, 'dist/index.js'),
       ],
       {
@@ -349,7 +353,7 @@ export async function botHandoffHttpFixture(
       fs.symlinkSync(
         path.join(repository, directory),
         path.join(root, directory),
-        'dir',
+        process.platform === 'win32' ? 'junction' : 'dir',
       );
     await start(preload);
     const password = `Bots9!${randomBytes(20).toString('hex')}`;
