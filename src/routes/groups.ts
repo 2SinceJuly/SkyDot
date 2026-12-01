@@ -116,6 +116,7 @@ import { broadcastNewMessage } from '../web-broadcast.js';
 import { getStreamingSession } from '../feishu-streaming-card.js';
 import { attachSessionWorkflowRuns } from '../session-workflows.js';
 import { searchHistoryWindow } from '../message-history-search.js';
+import { handleLibraryQuery } from './conversation-library.js';
 import {
   buildPinnedGitEnvironment,
   startPinnedHttpsProxy,
@@ -2422,6 +2423,8 @@ groupRoutes.get('/:jid/messages', authMiddleware, async (c) => {
     }
 
     const virtualJid = `${jid}#agent:${agentIdParam}`;
+    if (c.req.query('library') !== undefined)
+      return handleLibraryQuery(c, [virtualJid], jid);
     if (search !== undefined) return searchPage([virtualJid]);
     if (after) {
       const messages = attachSessionWorkflowRuns(
@@ -2470,6 +2473,8 @@ groupRoutes.get('/:jid/messages', authMiddleware, async (c) => {
     }
   }
 
+  if (c.req.query('library') !== undefined)
+    return handleLibraryQuery(c, queryJids, jid);
   if (search !== undefined) return searchPage(queryJids);
   if (queryJids.length === 1) {
     // 单 JID 走原路径

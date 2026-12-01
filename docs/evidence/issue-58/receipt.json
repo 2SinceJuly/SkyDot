@@ -1,0 +1,22 @@
+{
+  "verifiedAt": "2026-12-01T19:03:51.064Z",
+  "viewports": ["1440 × 900", "390 × 844"],
+  "isolatedSessions": 2,
+  "users": 2,
+  "uploadPath": "审校/交付清单.txt",
+  "downloadSha256": "2e14201ec165d6bc4e30ad0efd02c86791f14124e6a97e32381c459adaf5fda6",
+  "imageBytes": 19263,
+  "originalImageBytesMatched": true,
+  "listingContainsImagePayload": false,
+  "pages": 2,
+  "oldFilesWithAmbiguousPath": "source only",
+  "sameNamedFileInAnotherDirectory": true,
+  "externalRequestsBeforeOpen": 0,
+  "externalRequestsAfterOpen": 1,
+  "foreignOwnerStatus": 404,
+  "wrongSessionStatus": 404,
+  "afterFileRemoval": 404,
+  "afterMessageDeletion": 404,
+  "afterAccessRevoked": 404,
+  "browserErrors": []
+}
