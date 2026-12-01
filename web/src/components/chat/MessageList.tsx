@@ -30,6 +30,7 @@ import { resolveSystemMessage } from '../../lib/system-message-registry';
 import {
   getPresentedMessageContent,
   isHeldBackgroundAcknowledgement,
+  type MessageQuote,
 } from '../../lib/message-presentation';
 import {
   getMessageDisplayTimestamp,
@@ -65,6 +66,7 @@ interface MessageListProps {
   interactionMode?: InteractionMode;
   /** Callback to send a message (used for quick prompts in empty state) */
   onSend?: (content: string) => void;
+  onQuote?: (quote: MessageQuote) => void;
 }
 
 type FlatItem =
@@ -108,6 +110,7 @@ export function MessageList({
   agentAvatarShape,
   interactionMode = 'assistant',
   onSend,
+  onQuote,
 }: MessageListProps) {
   const { mode: displayMode } = useDisplayMode();
   const thinkingCache = useChatStore((s) => s.thinkingCache ?? {});
@@ -697,6 +700,7 @@ export function MessageList({
                   <ErrorBoundary>
                     <MessageBubble
                       message={message}
+                      onQuote={onQuote}
                       showTime={showTime}
                       showAuthor={showAuthor}
                       thinkingContent={thinkingCache[message.id]}
