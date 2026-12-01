@@ -45,6 +45,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { DotTemplateAction } from '../components/agents/DotTemplateAction';
 import { AgentPromptAssistant } from '../components/agents/AgentPromptAssistant';
 import { AgentPromptEditor } from '../components/agents/AgentPromptEditor';
 import { AgentPromptVersionHistory } from '../components/agents/AgentPromptVersionHistory';
@@ -327,6 +328,7 @@ export function AgentProfilesPage() {
     setToolsPrompt(next.tools_prompt);
   };
   const isAdmin = useAuthStore((state) => state.user?.role === 'admin');
+  const ownerId = useAuthStore((state) => state.user?.id);
 
   const customProfiles = useMemo(
     () => getCustomAgentProfiles(profiles),
@@ -1245,13 +1247,30 @@ export function AgentProfilesPage() {
           </Button>
         </div>
 
-        <Button
-          variant="ghost"
-          className="mx-3 mb-2 min-h-11"
-          onClick={handleOpenCreatePanel}
-        >
-          高级配置创建
-        </Button>
+        <div className="mx-3 mb-2 flex flex-wrap justify-center gap-1">
+          <Button
+            variant="ghost"
+            className="min-h-11"
+            onClick={handleOpenCreatePanel}
+          >
+            高级配置创建
+          </Button>
+          {ownerId && (
+            <DotTemplateAction
+              key={ownerId}
+              ownerId={ownerId}
+              beforeImport={confirmDiscardUnsavedChanges}
+              onImported={async (id) => {
+                await loadProfiles();
+                if (useAuthStore.getState().user?.id !== ownerId) return;
+                setDraftMode(false);
+                setCreatePanelOpen(false);
+                setSelectedId(id);
+                setAllowedSearchParams({ agent: id }, { replace: true });
+              }}
+            />
+          )}
+        </div>
 
         <nav
           aria-label="自定义智能体列表"
@@ -1459,6 +1478,13 @@ export function AgentProfilesPage() {
                     管理智能体的身份和能力，以及所属工作区和消息渠道。
                   </p>
                 </div>
+                {!draftMode && selected && ownerId && (
+                  <DotTemplateAction
+                    key={ownerId + '/' + selected.id}
+                    ownerId={ownerId}
+                    profileId={selected.id}
+                  />
+                )}
                 {!draftMode && selected && (
                   <Button
                     variant="outline"
