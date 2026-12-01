@@ -52,7 +52,7 @@ describe('Advanced Agent creation workspace', () => {
     const page = readAgentProfilesPage();
     const generateHandler = page.slice(
       page.indexOf('const handleGenerateDraft = async () => {'),
-      page.indexOf('const handleBlankDraft = () => {'),
+      page.indexOf('const startDraft = '),
     );
 
     expect(page).toContain(

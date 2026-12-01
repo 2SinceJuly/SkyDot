@@ -14,6 +14,7 @@ import {
 import {
   ArrowRight,
   Bot,
+  Copy,
   Loader2,
   Plus,
   RefreshCw,
@@ -71,6 +72,7 @@ import {
   type AgentEffortLevel,
   type AgentProfilePromptMode,
   type AgentContextSource,
+  type AgentProfile,
   type AgentProfileRuntimePolicy,
 } from '../types';
 import { getCustomAgentProfiles } from '../utils/agent-product';
@@ -385,8 +387,11 @@ export function AgentProfilesPage() {
   ]);
 
   const selected = useMemo(
-    () => customProfiles.find((profile) => profile.id === selectedId) ?? null,
-    [customProfiles, selectedId],
+    () =>
+      draftMode
+        ? null
+        : (customProfiles.find((profile) => profile.id === selectedId) ?? null),
+    [customProfiles, draftMode, selectedId],
   );
   selectedIdRef.current = selectedId;
 
@@ -506,41 +511,26 @@ export function AgentProfilesPage() {
     ],
   );
 
-  useEffect(() => {
-    if (draftMode) return;
-    if (!selected) {
-      setName('');
-      setCurrentPrompts({
-        identity_prompt: '',
-        soul_prompt: '',
-        agents_prompt: '',
-        tools_prompt: '',
-      });
-      setPromptMode('append');
-      setModelConfigId('inherit');
-      setAvatarEmoji(null);
-      setAvatarColor(null);
-      setAvatarShape(null);
-      setAvatarUrl(null);
-      setAvatarStyleOpen(false);
-      applyRuntimePolicyToForm(DEFAULT_RUNTIME_POLICY);
-      return;
-    }
-    setName(selected.name);
+  function loadProfileIntoForm(profile: AgentProfile | null) {
+    setName(profile?.name ?? '');
     setCurrentPrompts({
-      identity_prompt: selected.identity_prompt,
-      soul_prompt: selected.soul_prompt,
-      agents_prompt: selected.agents_prompt,
-      tools_prompt: selected.tools_prompt,
+      identity_prompt: profile?.identity_prompt ?? '',
+      soul_prompt: profile?.soul_prompt ?? '',
+      agents_prompt: profile?.agents_prompt ?? '',
+      tools_prompt: profile?.tools_prompt ?? '',
     });
-    setPromptMode(selected.prompt_mode);
-    setModelConfigId(selected.model_config_id ?? 'inherit');
-    setAvatarEmoji(selected.avatar_emoji);
-    setAvatarColor(selected.avatar_color);
-    setAvatarShape(selected.avatar_shape ?? null);
-    setAvatarUrl(selected.avatar_url);
-    setAvatarStyleOpen(!!(selected.avatar_emoji || selected.avatar_color));
-    applyRuntimePolicyToForm(selected.runtime_policy);
+    setPromptMode(profile?.prompt_mode ?? 'append');
+    setModelConfigId(profile?.model_config_id ?? 'inherit');
+    setAvatarEmoji(profile?.avatar_emoji ?? null);
+    setAvatarColor(profile?.avatar_color ?? null);
+    setAvatarShape(profile?.avatar_shape ?? null);
+    setAvatarUrl(profile?.avatar_url ?? null);
+    setAvatarStyleOpen(!!(profile?.avatar_emoji || profile?.avatar_color));
+    applyRuntimePolicyToForm(profile?.runtime_policy ?? DEFAULT_RUNTIME_POLICY);
+  }
+
+  useEffect(() => {
+    if (!draftMode) loadProfileIntoForm(selected);
   }, [draftMode, selected?.id]);
 
   useEffect(() => {
@@ -773,33 +763,29 @@ export function AgentProfilesPage() {
     }
   };
 
-  const handleBlankDraft = () => {
+  const startDraft = (source: AgentProfile | null) => {
     if (!confirmDiscardEditorChanges()) return;
     setDraftMode(true);
     setDraftStep(1);
-    setSelectedId(null);
-    setName('');
-    setCurrentPrompts({
-      identity_prompt: '',
-      soul_prompt: '',
-      agents_prompt: '',
-      tools_prompt: '',
-    });
-    setPromptMode('append');
-    setModelConfigId('inherit');
-    setAvatarEmoji(null);
-    setAvatarColor(null);
-    setAvatarShape(null);
-    setAvatarUrl(null);
+    setSelectedId(source?.id ?? null);
+    loadProfileIntoForm(source);
+    if (source) {
+      // Profile names are limited to 80 UTF-16 code units on the server.
+      const prefix = source.name.slice(0, 77).replace(/[\uD800-\uDBFF]$/, '');
+      setName(prefix + ' 副本');
+      setAvatarUrl(null);
+    }
     setCreateDescription('');
-    setAvatarStyleOpen(false);
-    applyRuntimePolicyToForm(DEFAULT_RUNTIME_POLICY);
     setCreatePanelOpen(false);
   };
 
   const handleDiscardDraft = () => {
     if (draftDirty && !confirm('确认放弃当前智能体草稿？')) return;
     setDraftMode(false);
+    if (selectedId) {
+      setCreatePanelOpen(false);
+      return;
+    }
     setCreatePanelOpen(true);
     const fallback = customProfiles[0];
     setSelectedId(fallback?.id ?? null);
@@ -1304,7 +1290,7 @@ export function AgentProfilesPage() {
             </div>
           ) : (
             customProfiles.map((profile) => {
-              const active = profile.id === selectedId && !createPanelOpen;
+              const active = profile.id === selected?.id && !createPanelOpen;
               return (
                 <button
                   key={profile.id}
@@ -1432,7 +1418,7 @@ export function AgentProfilesPage() {
                     size="lg"
                     variant="outline"
                     className="min-h-11 justify-center sm:min-w-40"
-                    onClick={handleBlankDraft}
+                    onClick={() => startDraft(null)}
                   >
                     <Plus className="h-4 w-4" />
                     空白创建
@@ -1458,7 +1444,7 @@ export function AgentProfilesPage() {
             </div>
           ) : (
             <div className="space-y-6">
-              <header>
+              <header className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h1 className="truncate text-2xl font-semibold tracking-tight text-foreground">
@@ -1473,6 +1459,19 @@ export function AgentProfilesPage() {
                     管理智能体的身份和能力，以及所属工作区和消息渠道。
                   </p>
                 </div>
+                {!draftMode && selected && (
+                  <Button
+                    variant="outline"
+                    className="min-h-11"
+                    disabled={
+                      saving || uploadingAvatar || hostSkillsSaving || deleting
+                    }
+                    onClick={() => startDraft(selected)}
+                  >
+                    <Copy className="size-4" aria-hidden="true" />
+                    复制为新 Dot
+                  </Button>
+                )}
               </header>
 
               {!draftMode && governance?.runtime_cleanup_pending && (
