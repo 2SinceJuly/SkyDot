@@ -259,6 +259,20 @@ export const MessageBubble = memo(
     const { mode: displayMode } = useDisplayMode();
     const isUser = !message.is_from_me;
     const presentedContent = getPresentedMessageContent(message);
+    const readAloudId =
+      message.is_from_me &&
+      presentedContent.trim() &&
+      (!message.source_kind ||
+        [
+          'legacy',
+          'sdk_final',
+          'sdk_send_message',
+          'scheduled_task_result',
+        ].includes(message.source_kind)) &&
+      (!message.finalization_reason ||
+        message.finalization_reason === 'completed')
+        ? JSON.stringify([currentUser?.id, message.chat_jid, message.id])
+        : undefined;
     const completedWorkflowRuns = message.workflow_runs?.filter(
       (run) => run.status !== 'running',
     );
@@ -549,6 +563,7 @@ export const MessageBubble = memo(
                 <ConversationMessageBody
                   content={presentedContent}
                   bot
+                  readAloudId={readAloudId}
                   groupJid={message.chat_jid}
                 />
               ) : (
@@ -798,6 +813,7 @@ export const MessageBubble = memo(
                   <ConversationMessageBody
                     content={presentedContent}
                     bot
+                    readAloudId={readAloudId}
                     groupJid={message.chat_jid}
                   />
                 </div>
