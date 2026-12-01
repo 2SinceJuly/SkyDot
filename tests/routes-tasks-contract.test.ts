@@ -213,10 +213,39 @@ afterEach(() => {
 });
 
 afterAll(() => {
+  db.closeDatabase();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 describe('tasks route ownership and cleanup contract', () => {
+  test('a selected workspace supplies its own folder and still requires access', async () => {
+    const body = {
+      chat_jid: GROUP_JID,
+      prompt: '会前提醒',
+      schedule_type: 'once',
+      schedule_value: new Date(Date.now() + 86_400_000).toISOString(),
+    };
+    const create = (data: Record<string, unknown>) =>
+      tasksRoutes.request('/', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+    asUser('different-meeting-owner', 'member');
+    expect((await create(body)).status).toBe(404);
+    asUser(OWNER_ID, 'admin');
+    expect(
+      (await create({ ...body, group_folder: 'unrelated-folder' })).status,
+    ).toBe(400);
+    const res = await create(body);
+    expect(res.status).toBe(200);
+    const { taskId } = (await res.json()) as { taskId: string };
+    try {
+      expect(db.getTaskById(taskId)?.group_folder).toBe(GROUP_FOLDER);
+    } finally {
+      db.deleteTask(taskId);
+    }
+  });
   test('admin host-only mode rejects explicit Docker task creation', async () => {
     runtimeConfig.saveSystemSettings({ adminHostOnlyMode: true });
     asUser(OWNER_ID, 'admin');
