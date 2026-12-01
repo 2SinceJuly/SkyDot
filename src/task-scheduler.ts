@@ -2817,6 +2817,13 @@ function executeClaimedTaskRun(
     claim.definition_snapshot.execution_type === 'builtin' ||
     current.execution_type === 'builtin'
   ) {
+    if (deps.queue.isGroupMutationPaused?.(current.chat_jid)) {
+      scheduleSafePrestartRetry(claim, 'Workspace mutation is in progress', {
+        countsAsAttempt: false,
+        retryDelayMs: 1000,
+      });
+      return;
+    }
     const controller = new AbortController();
     const heartbeat = startTaskRunHeartbeat(claim, () => controller.abort());
     const deadline = setTimeout(() => controller.abort(), 60_000);

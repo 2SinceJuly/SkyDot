@@ -322,3 +322,47 @@ test('a socket for a successor never receives the previous owner’s committed p
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('host-only startup and a rolled-back workspace rebuild preserve private task configuration', () => {
+  db.createUser({
+    id: 'admin-test',
+    username: 'admin-test',
+    password_hash: 'fixture',
+    display_name: 'Admin',
+    role: 'admin',
+    status: 'active',
+    must_change_password: false,
+    created_at: date(),
+    updated_at: date(),
+  });
+  const jid = 'web:admin-test';
+  db.setRegisteredGroup(jid, group('admin-test', 'admin-test'));
+  const input = {
+    ...config('timer_fixture', jid),
+    ownerId: 'admin-test',
+    id: builtin.builtinTaskId('timer_fixture', 'admin-test', 'home'),
+  };
+  builtin.saveBuiltinTask(input);
+  const revision = db.getTaskById(input.id)!.revision;
+  for (let cycle = 0; cycle < 2; cycle++) {
+    db.closeDatabase();
+    db.initDatabase();
+    const migrated = db.forceActiveAdminRuntimesToHost();
+    expect(migrated.migratedTaskIds).not.toContain(input.id);
+    expect(builtin.getBuiltinTask(input.id, input.ownerId)?.revision).toBe(
+      revision,
+    );
+  }
+  const freeze = db.pauseWorkspaceTasksForRebuild('admin-test');
+  db.restoreWorkspaceTasksAfterFailedRebuild(freeze);
+  expect(builtin.getBuiltinTask(input.id, input.ownerId)?.revision).toBe(
+    revision,
+  );
+  db.rebuildWorkspacePersistentState({
+    groupFolder: 'admin-test',
+    workspaceJids: [jid],
+    siblingJids: [jid],
+  });
+  expect(db.getTaskById(input.id)).toBeUndefined();
+  expect(builtin.saveBuiltinTask(input).status).toBe('active');
+});
