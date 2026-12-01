@@ -1,6 +1,7 @@
 import { ChildProcess } from 'child_process';
 import { randomUUID } from 'node:crypto';
 import { CronExpressionParser } from 'cron-parser';
+import { onceScheduleInstant, taskTimezone } from './task-timezone.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -642,18 +643,22 @@ export function shouldSkipBackfill(
  * six-field cron is safe only when its seconds field resolves to one value.
  * Inspecting two future occurrences is insufficient for irregular calendars.
  */
-export function validateCronMinimumInterval(value: string): void {
-  const parsed = CronExpressionParser.parse(value, { tz: TIMEZONE });
+export function validateCronMinimumInterval(
+  value: string,
+  zone = TIMEZONE,
+): void {
+  if (!value.trim()) throw new Error('Cron 表达式不能为空，请先填写调度规则。');
+  const parsed = CronExpressionParser.parse(value, { tz: zone });
   if (parsed.fields.second.values.length !== 1) {
     throw new Error('Cron frequency must be at least 60 seconds');
   }
 }
 
-function nextValidatedCronRun(value: string, fromMs = Date.now()): string {
-  validateCronMinimumInterval(value);
+function nextValidatedCronRun(value: string, zone: string): string {
+  validateCronMinimumInterval(value, zone);
   const interval = CronExpressionParser.parse(value, {
-    tz: TIMEZONE,
-    currentDate: new Date(fromMs),
+    tz: zone,
+    currentDate: new Date(Date.now()),
   });
   const first = interval.next().toDate();
   return first.toISOString();
@@ -661,7 +666,10 @@ function nextValidatedCronRun(value: string, fromMs = Date.now()): string {
 
 function computeNextRun(task: ScheduledTask): string | null {
   if (task.schedule_type === 'cron') {
-    return nextValidatedCronRun(task.schedule_value);
+    return nextValidatedCronRun(
+      task.schedule_value,
+      taskTimezone(task.schedule_timezone) ?? TIMEZONE,
+    );
   } else if (task.schedule_type === 'interval') {
     const ms = Number(task.schedule_value);
     // Legacy/manual DB rows bypassing modern REST/MCP validation must fail
@@ -698,13 +706,16 @@ function computeNextRun(task: ScheduledTask): string | null {
 export function computeNextRunForSchedule(
   type: 'cron' | 'interval' | 'once',
   value: string,
+  timezone?: string | null,
 ): string {
+  const zone = taskTimezone(timezone);
   if (type === 'cron') {
-    const iso = nextValidatedCronRun(value);
+    const iso = nextValidatedCronRun(value, zone ?? TIMEZONE);
     if (!iso) throw new Error(`Invalid cron expression: ${value}`);
     return iso;
   }
   if (type === 'interval') {
+    if (zone) throw new Error('间隔任务以固定毫秒数执行，请移除任务时区。');
     const ms = Number(value);
     if (!Number.isFinite(ms) || ms < MIN_INTERVAL_MS) {
       throw new Error(
@@ -713,12 +724,11 @@ export function computeNextRunForSchedule(
     }
     return new Date(Date.now() + ms).toISOString();
   }
-  // once：value 为不带 Z 的本地时间串，按进程本地时区解释再转 UTC 存储。
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) {
-    throw new Error(`Invalid timestamp: ${value}`);
-  }
-  return d.toISOString();
+  if (type !== 'once') throw new Error('未知调度类型。');
+  const instant = onceScheduleInstant(value, zone);
+  if (zone && Date.parse(instant) <= Date.now())
+    throw new Error('请选择未来时间。');
+  return instant;
 }
 
 /** Rebuild a cleared cursor when a paused task is explicitly enabled. */
@@ -726,8 +736,9 @@ export function computeNextRunForTaskResume(
   type: 'cron' | 'interval' | 'once',
   value: string,
   now = Date.now(),
+  timezone?: string | null,
 ): string {
-  const nextRun = computeNextRunForSchedule(type, value);
+  const nextRun = computeNextRunForSchedule(type, value, timezone);
   if (type === 'once' && new Date(nextRun).getTime() <= now) {
     throw new Error('一次性任务的执行时间已过，请先修改为未来时间后再启用。');
   }
@@ -1107,6 +1118,7 @@ async function runTaskInner(
       prompt: t.prompt,
       schedule_type: t.schedule_type,
       schedule_value: t.schedule_value,
+      schedule_timezone: t.schedule_timezone,
       status: t.status,
       next_run: t.next_run,
     })),

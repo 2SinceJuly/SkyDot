@@ -242,6 +242,7 @@ describe('schema version head', () => {
     // v106 binds an observed trace to the committed native answer, preserving legacy rows.
     // v107 stores a sanitized terminal failure on Durable product inputs.
     // v108 adds opt-in Web Push registrations for individual Dot completions.
-    expect(db.CURRENT_SCHEMA_VERSION).toBe(108);
+    // v109 adds a nullable IANA zone to task definitions and retains existing cursors.
+    expect(db.CURRENT_SCHEMA_VERSION).toBe(109);
   });
 });

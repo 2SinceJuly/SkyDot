@@ -392,6 +392,10 @@ Legacy 渠道 facade 位于 `/api/config/user-im/*`，涵盖飞书、Telegram、
 写入使用 revision 或 idempotency key 防止并发覆盖和重复运行。运行状态与通知状态
 分开持久化；通知失败不会重新执行任务主体。
 
+cron 和 once 可携带 `schedule_timezone`，例如 `America/New_York`。cron 按选定地区的钟点计算。一次性日期 `2030-01-10T09:00:00` 在纽约对应 `14:00Z`。带 `Z` 或 UTC 偏移的值直接指定绝对时刻。遇到夏令时导致一次性当地时间不存在或出现两次时，请换一个当地时间或提供明确偏移。
+
+PATCH 只传时区也会重算下一次执行，显式传 `null` 恢复默认。省略字段保留既有定义。旧 cron 继续使用服务器配置，旧一次性日期沿用既有解释，固定间隔按毫秒推进。数据库与运行记录的 `next_run` 和 `scheduled_for` 都使用 UTC。
+
 任务定义不设置每用户数量配额。`prompt` 与 `script_command` 有长度上限，AI 输入
 和解析结果、REST 与 MCP `schedule_task` / `update_task` 使用同一组上限，超出即
 拒绝。
