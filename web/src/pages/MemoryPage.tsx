@@ -29,6 +29,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { createUnsavedNavigationGuard } from '@/utils/unsaved-navigation';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { MemoryDownloadButton } from '@/components/common/MemoryDownloadButton';
 import { Card, CardContent } from '@/components/ui/card';
 import {
   Dialog,
@@ -1239,15 +1240,18 @@ export function MemoryPage() {
                               {selectedItem.title || '无标题记忆'}
                             </h2>
                           </div>
-                          {canModify && (
-                            <Button
-                              variant="destructive"
-                              onClick={() => setForgetOpen(true)}
-                            >
-                              <Trash2 />
-                              忘记
-                            </Button>
-                          )}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <MemoryDownloadButton item={selectedItem} />
+                            {canModify && (
+                              <Button
+                                variant="destructive"
+                                onClick={() => setForgetOpen(true)}
+                              >
+                                <Trash2 />
+                                忘记
+                              </Button>
+                            )}
+                          </div>
                         </div>
 
                         {conflict && (
