@@ -69,10 +69,14 @@ if (candidates.length === 0) {
   process.exit(0);
 }
 
-const prettier = path.join(root, 'node_modules', '.bin', 'prettier');
 const result = spawnSync(
-  prettier,
-  [write ? '--write' : '--check', ...candidates],
+  process.execPath,
+  [
+    'scripts/run-node-cli.mjs',
+    'prettier',
+    write ? '--write' : '--check',
+    ...candidates,
+  ],
   {
     cwd: root,
     stdio: 'inherit',
