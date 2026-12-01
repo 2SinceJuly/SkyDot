@@ -1,3 +1,4 @@
+import type { SearchHistoryRow } from './message-history-search.js';
 import { createGroupDiscussionSchema } from './bot-groups/discussion-schema.js';
 import { bindGroupDiscussionDatabase } from './bot-groups/discussion-store.js';
 import crypto from 'crypto';
@@ -11818,6 +11819,67 @@ export function unpinGroup(userId: string, jid: string): void {
 }
 
 // --- Web API accessors ---
+
+/** Limit the indexed scan on each authorised channel before merging a Home
+ * transcript. Fetch bodies only for the resulting window, never attachments. */
+export function getHistorySearchWindow(
+  chatJids: string[],
+  cursor?: { chatJid: string; id: string },
+) {
+  const size = 100;
+  type Key = { rowid: number; timestamp: string };
+  const before =
+    cursor && chatJids.includes(cursor.chatJid)
+      ? (db
+          .prepare(
+            'SELECT rowid, timestamp FROM messages WHERE chat_jid = ? AND id = ?',
+          )
+          .get(cursor.chatJid, cursor.id) as Key | undefined)
+      : undefined;
+  if (cursor && !before) return null;
+  const keys =
+    db.prepare(`SELECT rowid, timestamp FROM messages WHERE chat_jid = ?
+    ${before ? 'AND (timestamp, rowid) < (?, ?)' : ''} ORDER BY timestamp DESC, rowid DESC LIMIT ?`);
+  const newest = chatJids
+    .flatMap(
+      (jid) =>
+        keys.all(
+          jid,
+          ...(before ? [before.timestamp, before.rowid] : []),
+          size + 1,
+        ) as Key[],
+    )
+    .sort((a, b) =>
+      a.timestamp === b.timestamp
+        ? b.rowid - a.rowid
+        : a.timestamp > b.timestamp
+          ? -1
+          : 1,
+    );
+  const ids = newest.slice(0, size + 1).map((row) => row.rowid);
+  // One row on either edge is context only. Each hit belongs to one page.
+  if (before) ids.unshift(before.rowid);
+  const rows = ids.length
+    ? (db
+        .prepare(
+          `SELECT id, chat_jid, timestamp, sender, sender_name,
+    CAST(content AS TEXT) AS content, is_from_me, delivery_status, source_kind FROM messages
+    WHERE rowid IN (${ids.map(() => '?').join(',')}) ORDER BY timestamp DESC, rowid DESC`,
+        )
+        .all(...ids) as SearchHistoryRow[])
+    : [];
+  const start = before ? 1 : 0;
+  const last = rows[start + size - 1];
+  return {
+    rows,
+    start,
+    end: start + size,
+    next:
+      newest.length > size && last
+        ? { chatJid: last.chat_jid, id: last.id }
+        : null,
+  };
+}
 
 /**
  * Get paginated messages for a chat, cursor-based pagination.
