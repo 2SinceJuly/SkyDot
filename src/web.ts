@@ -57,6 +57,7 @@ import groupRoutes from './routes/groups.js';
 import memoryRoutes from './routes/memory.js';
 import configRoutes, { injectConfigDeps } from './routes/config.js';
 import tasksRoutes from './routes/tasks.js';
+import feedSubscriptionRoutes from './routes/feed-subscriptions.js';
 import goalRoutes from './routes/goals.js';
 import teamOverviewRoutes from './routes/team-overview.js';
 import githubTriggerRoutes from './routes/github-triggers.js';
@@ -290,6 +291,7 @@ app.route('/api/groups', fileRoutes); // File routes also under /api/groups
 app.route('/api/memory', memoryRoutes);
 app.route('/api/config', configRoutes);
 app.route('/api/tasks', tasksRoutes);
+app.route('/api/feed-subscriptions', feedSubscriptionRoutes);
 app.route('/api/goals', goalRoutes);
 app.route('/api/team-overview', teamOverviewRoutes);
 app.route('/api/github-goals', githubTriggerRoutes);

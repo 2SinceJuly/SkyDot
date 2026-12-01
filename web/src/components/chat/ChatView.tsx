@@ -84,6 +84,7 @@ import {
 import { CHANNEL_LABEL } from '../settings/channel-meta';
 import { getAgentProfileDisplayName } from '../../utils/agent-product';
 import { normalizeInteractionMode } from '../../lib/interaction-mode';
+import { FeedSubscriptions } from './FeedSubscriptions';
 import { WorkspaceInteractionModeDialog } from './WorkspaceInteractionModeDialog';
 
 /** Sentinel value for binding the main conversation (vs. a specific agent) */
@@ -1107,7 +1108,7 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
     >
       <div className={cn('min-w-0 flex-1 flex-col', 'flex')}>
         {/* Header */}
-        <div className="flex items-center gap-3 px-6 py-4 max-lg:px-4 max-md:px-2 max-md:gap-1 max-lg:py-2.5 max-lg:bg-background/60 max-lg:backdrop-blur-xl max-lg:saturate-[1.8] max-lg:border-border/40">
+        <div className="relative z-10 flex items-center gap-3 px-6 py-4 max-lg:px-4 max-md:px-2 max-md:gap-1 max-lg:py-2.5 max-lg:bg-background/60 max-lg:backdrop-blur-xl max-lg:saturate-[1.8] max-lg:border-border/40">
           {onBack && (
             <button
               onClick={handleBackAction}
@@ -1213,6 +1214,17 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                           </span>
                         ))}
                     </>
+                  )}
+                {!activeAgentTab &&
+                  groupJid.startsWith('web:') &&
+                  !!currentUser &&
+                  canModifyWorkspaceConfig &&
+                  (group.execution_mode !== 'host' ||
+                    currentUser.role === 'admin') && (
+                    <FeedSubscriptions
+                      key={currentUser.id + '/' + groupJid}
+                      jid={groupJid}
+                    />
                   )}
                 {canModifyWorkspaceConfig && (
                   <button
