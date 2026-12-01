@@ -71,14 +71,16 @@ test('ordinary workspace and conversation HTTP retries share a persisted receipt
         await f.call('/api/messages', 'POST', input),
       );
       expect(receipt.messageId).toBe(receipts[0]!.messageId);
+      const { requestId: key, ...headerInput } = input;
       expect(
-        (
-          await f.call('/api/messages', 'POST', {
-            ...input,
-            content: '其他参数',
-          })
-        ).status,
-      ).toBe(409);
+        await f.json(await f.call('/api/messages', 'POST', headerInput, key)),
+      ).toEqual(receipt);
+      const changed = await f.call('/api/messages', 'POST', {
+        ...input,
+        content: '其他参数',
+      });
+      expect(changed.status).toBe(409);
+      expect(await changed.json()).toMatchObject({ code: 'WEB_INPUT_CHANGED' });
       expect(
         (
           await f.call('/api/messages', 'POST', {
@@ -153,7 +155,9 @@ test('ordinary workspace and conversation HTTP retries share a persisted receipt
       db.prepare(
         "UPDATE channel_inbox SET normalized_payload=NULL WHERE provider='web-chat' AND external_message_id=?",
       ).run(retry.requestId);
-      expect((await f.call('/api/messages', 'POST', retry)).status).toBe(409);
+      const expired = await f.call('/api/messages', 'POST', retry);
+      expect(expired.status).toBe(409);
+      expect(await expired.json()).not.toHaveProperty('code');
     } finally {
       db.close();
     }
