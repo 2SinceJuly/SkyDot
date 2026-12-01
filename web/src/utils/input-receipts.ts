@@ -33,16 +33,28 @@ function write(owner: string, entries: Record<string, string>) {
     /* Memory retains the receipt for this page. */
   }
 }
-export async function pendingInputRequest(owner: string, payload: unknown) {
-  if (!owner) throw new Error('Authenticated input owner is required');
+async function payloadScope(payload: unknown) {
   const digest = await crypto.subtle.digest(
     'SHA-256',
     new TextEncoder().encode(JSON.stringify(payload)),
   );
-  const scope = Array.from(new Uint8Array(digest), (value) =>
+  return Array.from(new Uint8Array(digest), (value) =>
     value.toString(16).padStart(2, '0'),
   ).join('');
+}
+export async function pendingInputRequest(
+  owner: string,
+  payload: unknown,
+  legacyPayload?: unknown,
+) {
+  if (!owner) throw new Error('Authenticated input owner is required');
+  const [exact, previous] = await Promise.all([
+    payloadScope(payload),
+    legacyPayload === undefined ? undefined : payloadScope(legacyPayload),
+  ]);
   const entries = read(owner);
+  const scope =
+    !entries[exact] && previous && entries[previous] ? previous : exact;
   if (!entries[scope]) {
     if (Object.keys(entries).length >= 500)
       throw new Error(
@@ -54,6 +66,7 @@ export async function pendingInputRequest(owner: string, payload: unknown) {
   const requestId = entries[scope];
   return {
     requestId,
+    usesLegacy: scope !== exact,
     acknowledge: () => {
       const current = read(owner);
       if (current[scope] !== requestId) return;
