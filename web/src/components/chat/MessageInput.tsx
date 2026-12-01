@@ -7,6 +7,7 @@ import {
 } from 'react';
 import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 import { successTap } from '../../hooks/useHaptic';
+import { LocalDictation } from './LocalDictation';
 import {
   ArrowUp,
   Eraser,
@@ -73,6 +74,7 @@ interface MessageInputProps {
   groupJid?: string;
   disabled?: boolean;
   contextLabel?: string;
+  draftJid?: string;
   onResetSession?: () => void;
   onToggleTerminal?: () => void;
   /** Stop the active run when the composer has no follow-up to send. */
@@ -91,6 +93,7 @@ export function MessageInput({
   groupJid,
   disabled = false,
   contextLabel,
+  draftJid = groupJid,
   onResetSession,
   onToggleTerminal,
   onStop,
@@ -125,7 +128,8 @@ export function MessageInput({
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
-  const prevGroupJidRef = useRef<string | undefined>(groupJid);
+  const pendingDraftWrite = useRef<() => void>(() => {});
+  const prevDraftJidRef = useRef(draftJid);
   const groupJidRef = useRef(groupJid);
   groupJidRef.current = groupJid;
 
@@ -168,21 +172,21 @@ export function MessageInput({
     };
   }, []);
 
-  // Restore draft when groupJid changes (including initial mount)
-  useEffect(() => {
+  // Sub-conversations share a file workspace but own their text drafts.
+  useLayoutEffect(() => {
     // Save current draft before switching
-    if (prevGroupJidRef.current && prevGroupJidRef.current !== groupJid) {
+    if (prevDraftJidRef.current && prevDraftJidRef.current !== draftJid) {
       const currentText = content.trim();
       if (currentText) {
-        saveDraft(prevGroupJidRef.current, currentText);
+        saveDraft(prevDraftJidRef.current, currentText);
       } else {
-        clearDraft(prevGroupJidRef.current);
+        clearDraft(prevDraftJidRef.current);
       }
     }
-    prevGroupJidRef.current = groupJid;
+    prevDraftJidRef.current = draftJid;
 
     // Load draft for new group
-    const draft = groupJid ? drafts[groupJid] || '' : '';
+    const draft = draftJid ? drafts[draftJid] || '' : '';
     setContent(draft);
     // Drop pending attachments staged for the previous group — they must not
     // leak into the newly-selected conversation (会话隔离). Release image
@@ -198,13 +202,14 @@ export function MessageInput({
       draftTimerRef.current = undefined;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupJid]);
+  }, [draftJid]);
 
   // Cleanup debounce timer on unmount, save current draft
   useEffect(() => {
     return () => {
       if (draftTimerRef.current) {
         clearTimeout(draftTimerRef.current);
+        pendingDraftWrite.current();
       }
     };
   }, []);
@@ -215,13 +220,15 @@ export function MessageInput({
       if (draftTimerRef.current) {
         clearTimeout(draftTimerRef.current);
       }
-      draftTimerRef.current = setTimeout(() => {
-        if (groupJid) {
-          saveDraft(groupJid, text.trim());
+      pendingDraftWrite.current = () => {
+        draftTimerRef.current = undefined;
+        if (draftJid) {
+          saveDraft(draftJid, text.trim());
         }
-      }, 300);
+      };
+      draftTimerRef.current = setTimeout(pendingDraftWrite.current, 300);
     },
-    [groupJid, saveDraft],
+    [draftJid, saveDraft],
   );
 
   // Auto-resize textarea (1-6 lines)
@@ -305,10 +312,20 @@ export function MessageInput({
       ok = false;
     }
 
+    if (draftJid !== prevDraftJidRef.current) {
+      if (
+        ok &&
+        draftJid &&
+        useChatStore.getState().drafts[draftJid]?.trim() === trimmed
+      )
+        clearDraft(draftJid);
+      setSending(false);
+      return;
+    }
     if (ok) {
       successTap();
       setContent('');
-      if (groupJid) clearDraft(groupJid);
+      if (draftJid) clearDraft(draftJid);
       if (draftTimerRef.current) {
         clearTimeout(draftTimerRef.current);
         draftTimerRef.current = undefined;
@@ -320,7 +337,7 @@ export function MessageInput({
       }
     } else {
       // 失败：保留输入、保留附件；同步保存草稿，刷新/崩溃也能恢复。
-      if (groupJid && trimmed) saveDraft(groupJid, trimmed);
+      if (draftJid && trimmed) saveDraft(draftJid, trimmed);
       setSendError('发送失败，输入已保留，请重试');
       setTimeout(() => setSendError(null), 4000);
     }
@@ -1186,6 +1203,19 @@ export function MessageInput({
 
             {/* Spacer */}
             <div className="flex-1" />
+
+            {draftJid && !disabled && !sending && (
+              <LocalDictation
+                key={draftJid}
+                onInsert={(text) => {
+                  const next = content ? content + '\n' + text : text;
+                  clearTimeout(draftTimerRef.current);
+                  draftTimerRef.current = undefined;
+                  setContent(next);
+                  saveDraft(draftJid, next);
+                }}
+              />
+            )}
 
             {/* Right: one contextual primary action, matching Codex. */}
             <button
