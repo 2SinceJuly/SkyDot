@@ -83,9 +83,9 @@ test('real multipart share previews and sends only selected originals once after
       name: '资料截图.png',
       mimeType: 'image/png',
       buffer: fs.readFileSync(
-        path.join(
-          process.cwd(),
-          '../docs/evidence/issue-16/desktop-light-review.png',
+        new URL(
+          '../../../docs/evidence/issue-16/desktop-light-review.png',
+          import.meta.url,
         ),
       ),
     };
@@ -205,6 +205,32 @@ test('real multipart share previews and sends only selected originals once after
     expect(JSON.parse(String(rows[0].attachments))).toEqual(expected);
     await page.goto(f.origin + '/share');
     await expect(page.getByText(/没有待发送的内容/)).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            new Promise<number>((resolve, reject) => {
+              const open = indexedDB.open(
+                'skydot:share-images:/share-inbox/',
+                1,
+              );
+              open.onerror = () => reject(open.error);
+              open.onsuccess = () => {
+                const db = open.result;
+                const count = db
+                  .transaction('batches')
+                  .objectStore('batches')
+                  .count();
+                count.onsuccess = () => {
+                  db.close();
+                  resolve(count.result);
+                };
+                count.onerror = () => reject(count.error);
+              };
+            }),
+        ),
+      )
+      .toBe(0);
     expect(f.requests).toHaveLength(1);
   } finally {
     db.close();
