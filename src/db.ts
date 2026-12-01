@@ -4540,7 +4540,8 @@ export function getPersonalBriefingTasks(owner: string): ScheduledTask[] {
       `
     SELECT t.* FROM scheduled_tasks t
     JOIN registered_groups g ON g.jid=t.chat_jid AND g.folder=t.group_folder
-    WHERE t.created_by=? OR (t.created_by IS NULL AND g.is_home=1 AND g.created_by=?)
+    WHERE t.execution_type IS NOT 'builtin'
+      AND (t.created_by=? OR (t.created_by IS NULL AND g.is_home=1 AND g.created_by=?))
   `,
     )
     .all(owner, owner)

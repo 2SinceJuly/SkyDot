@@ -1,3 +1,4 @@
+import { Link, useInRouterContext } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
@@ -254,6 +255,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   streaming = false,
   eagerImages = false,
 }: MarkdownRendererProps) {
+  const inApp = useInRouterContext();
   const textSizeClass =
     variant === 'chat'
       ? 'text-base leading-[1.65] text-foreground'
@@ -315,16 +317,21 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
               loading={eagerImages ? 'eager' : 'lazy'}
             />
           ),
-          a: ({ href, children }) => (
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-primary hover:text-primary underline break-all"
-            >
-              {children}
-            </a>
-          ),
+          a: ({ href, children }) =>
+            inApp && href?.split('?')[0] === '/tasks/briefing' ? (
+              <Link to={href} className="text-primary underline break-all">
+                {children}
+              </Link>
+            ) : (
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-primary hover:text-primary underline break-all"
+              >
+                {children}
+              </a>
+            ),
           table: ({ children }) => (
             <div
               className="my-4 max-w-full overflow-x-auto overflow-y-hidden overscroll-x-contain [-webkit-overflow-scrolling:touch] [touch-action:pan-x_pan-y]"
