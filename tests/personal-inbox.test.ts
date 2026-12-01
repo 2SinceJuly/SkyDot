@@ -285,6 +285,79 @@ test('TLS, exact owner and Dot, readonly wire commands, stable UID and revocatio
   expect(JSON.stringify(list)).not.toContain(plain);
   expect(commands.some((command) => command.includes('BODY.PEEK'))).toBe(false);
   const message = { ...input, validity: list.validity, uid: 41 };
+  const grantEndpoint = '/drafts/grant';
+  const fakeGrant = '00000000-0000-4000-8000-000000000001';
+  expect((await (await call(owner, 'GET', '/account')).json()).drafts).toEqual({
+    grant: null,
+    version: 0,
+  });
+  expect(
+    (
+      await call(owner, 'POST', '/drafts/check', {
+        ...message,
+        grant: fakeGrant,
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await call(other, 'PUT', grantEndpoint, {
+        ...input,
+        enabled: true,
+        expectedVersion: 0,
+      })
+    ).status,
+  ).toBe(404);
+  const enable = await call(owner, 'PUT', grantEndpoint, {
+    ...input,
+    enabled: true,
+    expectedVersion: 0,
+  });
+  const {
+    drafts: { grant },
+  } = await enable.json();
+  expect(grant).toMatch(/^[a-f0-9-]{36}$/);
+  expect(
+    (await call(owner, 'POST', '/drafts/check', { ...message, grant })).status,
+  ).toBe(409); // The server has no declared Drafts folder.
+  expect(
+    (
+      await call(owner, 'POST', '/drafts/save', {
+        ...message,
+        grant,
+        to: ['review@example.test'],
+        subject: 'hello\r\nBcc: injected@example.test',
+        body: 'text',
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await call(owner, 'PUT', grantEndpoint, {
+        ...input,
+        enabled: false,
+        expectedVersion: 0,
+      })
+    ).status,
+  ).toBe(409);
+  expect(
+    (
+      await call(owner, 'PUT', grantEndpoint, {
+        ...input,
+        enabled: false,
+        expectedVersion: 1,
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (await call(owner, 'POST', '/drafts/check', { ...message, grant })).status,
+  ).toBe(403);
+  db.closeDatabase();
+  db.initDatabase();
+  expect((await (await call(owner, 'GET', '/account')).json()).drafts).toEqual({
+    grant: null,
+    version: 2,
+  });
   const opened = await call(owner, 'POST', '/message', message);
   expect(opened.status).toBe(200);
   expect((await opened.json()).body).toBe(plain);

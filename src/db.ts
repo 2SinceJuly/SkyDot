@@ -7869,18 +7869,60 @@ export function setRouterState(key: string, value: string): void {
   ).run(key, value);
 }
 
+const mailReceiptPrefix = (owner: string) =>
+  'personal-mail-draft:' + Buffer.from(owner).toString('hex') + ':';
+export const mailDraftReceiptKey = (owner: string, source: string) =>
+  mailReceiptPrefix(owner) + source;
+function clearMailReceipts(owner: string) {
+  const prefix = mailReceiptPrefix(owner);
+  db.prepare('DELETE FROM router_state WHERE key >= ? AND key < ?').run(
+    prefix,
+    prefix + '~',
+  );
+}
 export function replacePersonalInbox(
   ownerId: string,
   expected: string | undefined,
   next: string,
+  clearReceipts = false,
 ): boolean {
   const key = personalInboxKey(ownerId);
-  if (expected === undefined) return claimRouterStateOnce(key, next);
-  return (
-    db
-      .prepare('UPDATE router_state SET value=? WHERE key=? AND value=?')
-      .run(next, key, expected).changes === 1
-  );
+  return db
+    .transaction(() => {
+      const ok =
+        expected === undefined
+          ? claimRouterStateOnce(key, next)
+          : db
+              .prepare(
+                'UPDATE router_state SET value=? WHERE key=? AND value=?',
+              )
+              .run(next, key, expected).changes === 1;
+      if (ok && clearReceipts) clearMailReceipts(ownerId);
+      return ok;
+    })
+    .immediate();
+}
+// The receipt and the exact encrypted account/grant are checked under the same write lock.
+export function replaceMailDraftReceipt(
+  owner: string,
+  account: string,
+  source: string,
+  previous: string | undefined,
+  next?: string,
+) {
+  const key = mailDraftReceiptKey(owner, source);
+  return db
+    .transaction(() => {
+      if (
+        getRouterState(personalInboxKey(owner)) !== account ||
+        getRouterState(key) !== previous
+      )
+        return false;
+      if (next === undefined) deleteRouterState(key);
+      else setRouterState(key, next);
+      return true;
+    })
+    .immediate();
 }
 
 export const personalInboxKey = (ownerId: string) => 'personal_imap:' + ownerId;
@@ -12576,6 +12618,7 @@ export function deleteUser(id: string): void {
   const now = new Date().toISOString();
   const tx = db.transaction((userId: string) => {
     deleteRouterState(personalInboxKey(userId));
+    clearMailReceipts(userId);
     db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
     db.prepare(
       `UPDATE users

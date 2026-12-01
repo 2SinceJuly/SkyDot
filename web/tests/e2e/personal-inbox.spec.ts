@@ -28,6 +28,7 @@ test('a preview stays out of chat until a current selection is explicitly added 
               username: 'private@example.test',
             },
             servers: [],
+            drafts: { version: 0, grant: null },
           },
         });
       if (url.endsWith('/personal-inbox/messages'))

@@ -7,8 +7,17 @@ import {
   getRouterState,
   getSessionWithUser,
   personalInboxKey,
+  mailDraftReceiptKey,
+  replaceMailDraftReceipt,
   replacePersonalInbox,
 } from '../db.js';
+import {
+  receiptSchema,
+  draftSourceKey,
+  replyFields,
+  saveOrCheckReply,
+  type DraftGuard,
+} from '../personal-mail-drafts.js';
 import { authMiddleware } from '../middleware/auth.js';
 import {
   canAccessGroup,
@@ -28,12 +37,11 @@ import {
 
 const routes = new Hono<{ Variables: Variables }>();
 routes.use('*', authMiddleware);
-routes.use(
-  '*',
+routes.use('*', (c, next) =>
   bodyLimit({
-    maxSize: 8192,
-    onError: (c) => c.json({ error: '邮箱请求过大。' }, 413),
-  }),
+    maxSize: c.req.path.endsWith('/drafts/save') ? 64 * 1024 : 8192,
+    onError: (ctx) => ctx.json({ error: '邮箱请求过大。' }, 413),
+  })(c, next),
 );
 routes.use('*', async (c, next) => {
   c.header('Cache-Control', 'private, no-store');
@@ -60,7 +68,11 @@ const credentials = z.object({
     .max(1024)
     .regex(/^[^\r\n\u0000]+$/),
 });
-const accountSchema = credentials.extend({ id: z.uuid() });
+const accountSchema = credentials.extend({
+  id: z.uuid(),
+  draftGrant: z.uuid().nullable().default(null),
+  draftVersion: z.number().int().nonnegative().default(0),
+});
 const jid = z
   .string()
   .startsWith('web:')
@@ -75,10 +87,10 @@ function account(owner: string, raw: string | undefined) {
   if (!raw || raw.startsWith('disconnected:')) return null;
   return accountSchema.parse(openHostPrivateJson(scope(owner), raw));
 }
-function scope(ownerId: string) {
+function scope(ownerId: string, recordId = 'INBOX') {
   return {
     ownerId,
-    recordId: 'INBOX',
+    recordId,
     purpose: 'personal.inbox.imap' as const,
   };
 }
@@ -121,11 +133,19 @@ function checkEnrollment(owner: string) {
   attempt.count++;
   attempts.set(owner, attempt);
 }
+function draftGrant(record: ReturnType<typeof account>) {
+  return {
+    grant: record?.draftGrant ?? null,
+    version: record?.draftVersion ?? 0,
+  };
+}
 routes.get('/account', (c) => {
   const owner = c.get('user').id;
   active(owner, c.get('sessionId'));
+  const record = account(owner, getRouterState(personalInboxKey(owner)));
   return c.json({
-    account: status(account(owner, getRouterState(personalInboxKey(owner)))),
+    account: status(record),
+    drafts: draftGrant(record),
     servers: inboxServers(),
   });
 });
@@ -138,10 +158,10 @@ routes.put('/account', async (c) => {
   checkEnrollment(owner);
   await readInbox(owner, input, async () => undefined);
   active(owner, session);
-  const next = { ...input, id: randomUUID() };
+  const next = accountSchema.parse({ ...input, id: randomUUID() });
   const sealed = sealHostPrivateJson(scope(owner), next);
-  if (!replacePersonalInbox(owner, before, sealed)) throw changed();
-  return c.json({ account: status(next) });
+  if (!replacePersonalInbox(owner, before, sealed, true)) throw changed();
+  return c.json({ account: status(next), drafts: draftGrant(next) });
 });
 routes.delete('/account', (c) => {
   const owner = c.get('user').id;
@@ -150,7 +170,9 @@ routes.delete('/account', (c) => {
   const expectedId = z.uuid().optional().parse(c.req.query('accountId'));
   if (expectedId && account(owner, before)?.id !== expectedId) throw changed();
   // Revocation also fences a concurrent first-time enrollment.
-  if (!replacePersonalInbox(owner, before, 'disconnected:' + randomUUID()))
+  if (
+    !replacePersonalInbox(owner, before, 'disconnected:' + randomUUID(), true)
+  )
     throw changed();
   return c.json({ account: null });
 });
@@ -167,7 +189,7 @@ async function readCurrent<T>(
   if (!record || record.id !== requested.accountId) throw changed();
   const data = await op(record);
   active(owner, sessionId, requested.jid);
-  if (getRouterState(key) !== raw) throw changed();
+  if (account(owner, getRouterState(key))?.id !== record.id) throw changed();
   return data;
 }
 routes.post('/messages', async (c) => {
@@ -188,4 +210,118 @@ routes.post('/message', async (c) => {
   );
   return c.json(result);
 });
+
+const grantRequest = listRequest.extend({
+  enabled: z.boolean(),
+  expectedVersion: z.number().int().nonnegative(),
+});
+routes.put('/drafts/grant', async (c) => {
+  const input = grantRequest.parse(await c.req.json().catch(() => null)),
+    owner = c.get('user').id;
+  active(owner, c.get('sessionId'), input.jid);
+  const before = getRouterState(personalInboxKey(owner)),
+    record = account(owner, before);
+  if (!record || record.id !== input.accountId) throw changed();
+  if (record.draftVersion !== input.expectedVersion)
+    throw new InboxError(409, '草稿权限已变化，请刷新邮箱设置。');
+  if (Boolean(record.draftGrant) !== input.enabled) {
+    record.draftGrant = input.enabled ? randomUUID() : null;
+    record.draftVersion++;
+    if (
+      !replacePersonalInbox(
+        owner,
+        before,
+        sealHostPrivateJson(scope(owner), record),
+      )
+    )
+      throw changed();
+  }
+  return c.json({ drafts: draftGrant(record) });
+});
+const draftRequest = messageRequest.extend({ grant: z.uuid() });
+function guardedMailbox(
+  owner: string,
+  session: string,
+  input: z.infer<typeof draftRequest>,
+) {
+  active(owner, session, input.jid);
+  const raw = getRouterState(personalInboxKey(owner)),
+    record = account(owner, raw);
+  if (!raw || !record || record.id !== input.accountId) throw changed();
+  if (record.draftGrant !== input.grant)
+    throw new InboxError(403, '保存草稿的授权已失效。');
+  return { record, raw };
+}
+function draftGuard(
+  owner: string,
+  session: string,
+  input: z.infer<typeof draftRequest>,
+): DraftGuard {
+  const key = draftSourceKey(input),
+    receiptKey = mailDraftReceiptKey(owner, key);
+  const sealScope = scope(owner, 'draft:' + key);
+  function read() {
+    const { raw: connection } = guardedMailbox(owner, session, input);
+    const raw = getRouterState(receiptKey);
+    const receipt = raw
+      ? receiptSchema.parse(openHostPrivateJson(sealScope, raw))
+      : undefined;
+    return { connection, raw, receipt };
+  }
+  return {
+    current: () => read().receipt,
+    reserve: (receipt) => {
+      const current = read();
+      if (current.receipt) return false;
+      return replaceMailDraftReceipt(
+        owner,
+        current.connection,
+        key,
+        undefined,
+        sealHostPrivateJson(sealScope, receipt),
+      );
+    },
+    confirmed: () => {
+      const current = read();
+      if (
+        current.receipt &&
+        !current.receipt.saved &&
+        !replaceMailDraftReceipt(
+          owner,
+          current.connection,
+          key,
+          current.raw,
+          sealHostPrivateJson(sealScope, { ...current.receipt, saved: true }),
+        )
+      ) {
+        if (!read().receipt?.saved) throw changed();
+      }
+    },
+    rejected: () => {
+      const current = read();
+      if (
+        current.receipt &&
+        !current.receipt.saved &&
+        !replaceMailDraftReceipt(owner, current.connection, key, current.raw)
+      )
+        throw changed();
+    },
+  };
+}
+for (const action of ['check', 'save'] as const) {
+  routes.post('/drafts/' + action, async (c) => {
+    const request = await c.req.json().catch(() => null);
+    const input = draftRequest.parse(request),
+      owner = c.get('user').id,
+      session = c.get('sessionId');
+    const fields = action === 'save' ? replyFields.parse(request) : undefined;
+    const { record } = guardedMailbox(owner, session, input);
+    const guard = draftGuard(owner, session, input);
+    const result = await readInbox(owner, record, (client, box) =>
+      saveOrCheckReply(client, box, input, record.username, guard, fields),
+    );
+    guard.current();
+    return c.json(result);
+  });
+}
 export default routes;
