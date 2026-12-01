@@ -15,7 +15,7 @@ import { logger } from '../logger.js';
 import {
   getAllTasks,
   getDeletedTasks,
-  getTaskById,
+  getTaskById as lookupTask,
   createTask,
   getTaskRunLogs,
   updateTaskWithRevision,
@@ -59,6 +59,14 @@ import {
 } from '../task-briefing.js';
 
 const tasksRoutes = new Hono<{ Variables: Variables }>();
+
+// Dedicated subscription routes own the lifecycle of private built-in jobs.
+function getTaskById(id: string) {
+  const task = lookupTask(id);
+  return task?.execution_type === 'builtin' || id.startsWith('builtin-')
+    ? undefined
+    : task;
+}
 
 function canViewTask(task: ScheduledTask, authUser: AuthUser): boolean {
   if (task.execution_mode === 'host' && authUser.role !== 'admin') return false;

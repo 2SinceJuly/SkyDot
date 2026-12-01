@@ -801,6 +801,7 @@ export type HostPrivateScope = {
   ownerId: string;
   recordId: string;
   purpose:
+    | 'builtin.task.binding'
     | 'mcp.call.arguments'
     | 'mcp.call.result'
     | 'mcp.attachment'
@@ -818,6 +819,7 @@ function privateScopeAad(scope: HostPrivateScope): Buffer {
     !scope.recordId ||
     scope.recordId.length > 256 ||
     ![
+      'builtin.task.binding',
       'mcp.call.arguments',
       'mcp.call.result',
       'mcp.attachment',

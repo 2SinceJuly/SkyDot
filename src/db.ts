@@ -1,4 +1,8 @@
 import { createGroupDiscussionSchema } from './bot-groups/discussion-schema.js';
+import {
+  bindBuiltinTaskDatabase,
+  revokeBuiltinChat,
+} from './builtin-task-storage.js';
 import { bindGroupDiscussionDatabase } from './bot-groups/discussion-store.js';
 import crypto from 'crypto';
 import { bindWebPushDatabase } from './web-push-store.js';
@@ -2539,6 +2543,7 @@ export function initDatabase(): void {
   // v72 -> v73: immutable Goal execution contexts and managed-task marker.
   // v82 -> v83: immutable Group origins and occurrence-to-Handoff contracts.
   createPersonalGoalSchema(db);
+  bindBuiltinTaskDatabase(db);
   bindPersonalGoalDatabase(db);
   // v70 -> v71 runtime identities; v73 -> v74 control intents and answer bindings.
   // v106 -> v107 adds a sanitized terminal failure snapshot to product inputs.
@@ -4504,7 +4509,7 @@ export function getTaskById(id: string): ScheduledTask | undefined {
 export function getTasksForGroup(groupFolder: string): ScheduledTask[] {
   return db
     .prepare(
-      'SELECT * FROM scheduled_tasks WHERE group_folder = ? AND deleted_at IS NULL ORDER BY created_at DESC',
+      "SELECT * FROM scheduled_tasks WHERE id NOT GLOB 'builtin-*' AND execution_type IS NOT 'builtin' AND group_folder = ? AND deleted_at IS NULL ORDER BY created_at DESC",
     )
     .all(groupFolder)
     .map(mapTaskRow);
@@ -4513,7 +4518,7 @@ export function getTasksForGroup(groupFolder: string): ScheduledTask[] {
 export function getAllTasks(): ScheduledTask[] {
   return db
     .prepare(
-      'SELECT * FROM scheduled_tasks WHERE deleted_at IS NULL ORDER BY created_at DESC',
+      "SELECT * FROM scheduled_tasks WHERE id NOT GLOB 'builtin-*' AND execution_type IS NOT 'builtin' AND deleted_at IS NULL ORDER BY created_at DESC",
     )
     .all()
     .map(mapTaskRow);
@@ -4522,7 +4527,7 @@ export function getAllTasks(): ScheduledTask[] {
 export function getDeletedTasks(): ScheduledTask[] {
   return db
     .prepare(
-      'SELECT * FROM scheduled_tasks WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC',
+      "SELECT * FROM scheduled_tasks WHERE id NOT GLOB 'builtin-*' AND execution_type IS NOT 'builtin' AND deleted_at IS NOT NULL ORDER BY deleted_at DESC",
     )
     .all()
     .map(mapTaskRow);
@@ -5491,6 +5496,13 @@ export function materializeTaskOccurrence(
       .prepare('SELECT * FROM task_runs WHERE occurrence_key = ?')
       .get(occurrenceKey) as TaskRunRow | undefined;
     if (existing) {
+      // A subscription may be edited back to an already-processed local slot.
+      // Advance its cursor even though this occurrence already has a receipt.
+      if (task.execution_type === 'builtin') {
+        db.prepare(
+          'UPDATE scheduled_tasks SET next_run=? WHERE id=? AND next_run=?',
+        ).run(input.nextRun, task.id, input.scheduledFor);
+      }
       return {
         created: false,
         reason: 'duplicate' as const,
@@ -10758,6 +10770,13 @@ export function setRegisteredGroup(jid: string, group: RegisteredGroup): void {
 
   db.transaction(() => {
     const existing = getRegisteredGroup(jid);
+    if (
+      existing &&
+      (existing.created_by !== group.created_by ||
+        existing.folder !== group.folder)
+    ) {
+      revokeBuiltinChat(jid, existing.created_by);
+    }
     db.prepare(
       `INSERT INTO registered_groups (jid, name, folder, added_at, avatar_url, container_config, execution_mode, custom_cwd, init_source_path, init_git_url, created_by, channel_account_id, is_home, selected_skills, target_agent_id, target_main_jid, reply_policy, require_mention, activation_mode, audience_mode, owner_im_id, owner_claim_source, mcp_mode, selected_mcps, conversation_source, conversation_nav_mode, binding_mode, native_context_type, feishu_chat_mode, feishu_group_message_type, sender_allowlist)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -10865,6 +10884,7 @@ export function updateRegisteredGroupAvatar(
 export function deleteRegisteredGroup(jid: string): void {
   db.transaction(() => {
     const existing = getRegisteredGroup(jid);
+    revokeBuiltinChat(jid, existing?.created_by);
     deleteChannelMount(jid);
     db.prepare('DELETE FROM registered_groups WHERE jid = ?').run(jid);
     if (jid.startsWith('web:')) {
@@ -11821,6 +11841,7 @@ export function deleteGroupData(
   } = {},
 ): void {
   const tx = db.transaction(() => {
+    revokeBuiltinChat(jid, getRegisteredGroup(jid)?.created_by);
     const legacyMainJid = `web:${folder}`;
     for (const update of options.channelUpdates ?? []) {
       setRegisteredGroup(update.jid, update.group);
@@ -14928,6 +14949,7 @@ export function closeDatabase(): void {
   bindChannelReliabilityDatabase(null);
   bindWorkspaceMemoryDatabase(null);
   bindOwnerProfileDatabase(null);
+  bindBuiltinTaskDatabase(null);
   bindPersonalGoalDatabase(null);
   bindGithubTriggerDatabase(null);
   bindPersonalMemoryDatabase(null);
