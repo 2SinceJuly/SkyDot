@@ -165,9 +165,11 @@ test('the local clock delivers a private brief after restart with every browser 
           localStorage.setItem('skydot-theme', 'system'),
         );
         await p.goto(f.origin + '/chat/' + encodeURIComponent(target.folder));
-        const link = p.getByRole('link', { name: '打开最新简报' });
+        const link = p.getByRole('link', { name: '打开最新简报', exact: true });
         await expect(link).toBeVisible();
-        await expect(p.getByText('整理培训记录 · 成功')).toBeVisible();
+        await expect(
+          p.getByText('整理培训记录 · 成功', { exact: true }),
+        ).toBeVisible();
         await p.screenshot({
           path: info.outputPath(`received-${width}-${theme}.png`),
         });
