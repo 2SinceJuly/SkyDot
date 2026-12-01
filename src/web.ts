@@ -706,6 +706,69 @@ app.post('/api/follow-ups/:messageId/action', authMiddleware, async (c) => {
 
 // --- handleWebUserMessage ---
 
+function persistChatInput(input: {
+  request?: WebInputRequest;
+  chatJid: string;
+  messageId: string;
+  timestamp: string;
+  userId: string;
+  displayName: string;
+  content: string;
+  attachments?: string;
+  followUpBehavior: FollowUpMode;
+  activeRunId: string | null;
+}) {
+  const {
+    request,
+    chatJid,
+    messageId,
+    timestamp,
+    userId,
+    displayName,
+    content,
+    attachments,
+    followUpBehavior,
+    activeRunId,
+  } = input;
+  const write = () =>
+    storeMessageDirect(
+      messageId,
+      chatJid,
+      userId,
+      displayName,
+      content,
+      timestamp,
+      false,
+      {
+        attachments,
+        meta: activeRunId
+          ? {
+              deliveryMode: followUpBehavior,
+              deliveryStatus: 'queued',
+              deliveryRunId: activeRunId,
+              deliveryUpdatedAt: timestamp,
+            }
+          : undefined,
+      },
+    );
+  if (!request) {
+    write();
+    return;
+  }
+  return commitWebInputOnce(
+    request,
+    chatJid,
+    userId,
+    {
+      messageId,
+      timestamp,
+      disposition: activeRunId ? 'queued' : 'started',
+      runId: activeRunId ?? undefined,
+    },
+    write,
+  );
+}
+
 async function handleWebUserMessage(
   chatJid: string,
   content: string,
@@ -770,43 +833,19 @@ async function handleWebUserMessage(
   // early and injected into Claude as a best-effort queued_command attachment.
   const queueForLater = !!activeRunId;
   const deliveryStatus = activeRunId ? 'queued' : null;
-  const writeInput = () =>
-    storeMessageDirect(
-      messageId,
-      chatJid,
-      userId,
-      displayName,
-      content,
-      timestamp,
-      false,
-      {
-        attachments: attachmentsStr,
-        meta: activeRunId
-          ? {
-              deliveryMode: effectiveFollowUpBehavior,
-              deliveryStatus,
-              deliveryRunId: activeRunId,
-              deliveryUpdatedAt: timestamp,
-            }
-          : undefined,
-      },
-    );
-
-  if (request) {
-    const replay = commitWebInputOnce(
-      request,
-      chatJid,
-      userId,
-      {
-        messageId,
-        timestamp,
-        disposition: activeRunId ? 'queued' : 'started',
-        runId: activeRunId ?? undefined,
-      },
-      writeInput,
-    );
-    if (replay) return replay;
-  } else writeInput();
+  const replay = persistChatInput({
+    request,
+    chatJid: chatJid,
+    messageId,
+    timestamp,
+    userId,
+    displayName,
+    content,
+    attachments: attachmentsStr,
+    followUpBehavior,
+    activeRunId,
+  });
+  if (replay) return replay;
 
   broadcastNewMessage(chatJid, {
     id: messageId,
@@ -1199,42 +1238,19 @@ async function handleAgentConversationMessage(
   const deliveryStatus = activeRunId ? 'queued' : null;
 
   ensureChatExists(virtualChatJid);
-  const writeInput = () =>
-    storeMessageDirect(
-      messageId,
-      virtualChatJid,
-      userId,
-      displayName,
-      content,
-      timestamp,
-      false,
-      {
-        attachments: attachmentsStr,
-        meta: activeRunId
-          ? {
-              deliveryMode: effectiveFollowUpBehavior,
-              deliveryStatus,
-              deliveryRunId: activeRunId,
-              deliveryUpdatedAt: timestamp,
-            }
-          : undefined,
-      },
-    );
-  if (request) {
-    const replay = commitWebInputOnce(
-      request,
-      virtualChatJid,
-      userId,
-      {
-        messageId,
-        timestamp,
-        disposition: activeRunId ? 'queued' : 'started',
-        runId: activeRunId ?? undefined,
-      },
-      writeInput,
-    );
-    if (replay) return replay;
-  } else writeInput();
+  const replay = persistChatInput({
+    request,
+    chatJid: virtualChatJid,
+    messageId,
+    timestamp,
+    userId,
+    displayName,
+    content,
+    attachments: attachmentsStr,
+    followUpBehavior,
+    activeRunId,
+  });
+  if (replay) return replay;
   updateAgentContextInfo(agentId, { last_active_at: timestamp });
 
   // Auto-title: show a quick placeholder derived from the first user message.

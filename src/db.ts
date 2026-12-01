@@ -2866,7 +2866,8 @@ export function commitWebInputOnce(
       if (
         item.sourceJid !== chatJid ||
         saved?.digest !== request.digest ||
-        !saved.receipt
+        !saved.receipt ||
+        item.status !== 'processed'
       ) {
         return {
           ok: false as const,
