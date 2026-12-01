@@ -4645,7 +4645,7 @@ export function pauseWorkspaceTasksForRebuild(
       const tasks = db
         .prepare(
           `SELECT * FROM scheduled_tasks
-           WHERE group_folder = ? AND deleted_at IS NULL
+           WHERE group_folder = ? AND deleted_at IS NULL AND execution_type IS NOT 'builtin'
            ORDER BY id`,
         )
         .all(groupFolder)
@@ -11042,6 +11042,7 @@ function forceRuntimesToHostForFolderQuery(
       `SELECT id, group_folder
        FROM scheduled_tasks
        WHERE group_folder IN (${folderQuery})
+         AND execution_type IS NOT 'builtin'
          AND COALESCE(execution_mode, 'container') <> 'host'
        ORDER BY id`,
     )
@@ -11068,6 +11069,7 @@ function forceRuntimesToHostForFolderQuery(
            revision = revision + 1,
            updated_at = ?
        WHERE group_folder IN (${folderQuery})
+         AND execution_type IS NOT 'builtin'
          AND COALESCE(execution_mode, 'container') <> 'host'`,
     ).run(new Date().toISOString(), ...params);
   }
@@ -11667,6 +11669,9 @@ export function rebuildWorkspacePersistentState(input: {
         );
       }
 
+      for (const jid of workspaceJids) {
+        revokeBuiltinChat(jid, getRegisteredGroup(jid)?.created_by);
+      }
       const recycledTaskIds = (
         db
           .prepare(
