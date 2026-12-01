@@ -169,9 +169,18 @@ for (const durable of [true, false])
             return route.continue();
           });
           await page.goto(f.origin + '/chat/' + dot.folder);
-          await page
-            .getByRole('button', { name: '语音对话', exact: true })
-            .click();
+          const openVoice = async () => {
+            const entry = page.getByRole('button', {
+              name: '语音对话',
+              exact: true,
+            });
+            if (!(await entry.isVisible()))
+              await page
+                .locator('details.chat-technical-summary > summary')
+                .click();
+            await entry.click();
+          };
+          await openVoice();
           const dialog = page.getByRole('dialog');
           await expect(
             dialog.getByRole('button', { name: '开始语音对话' }),
@@ -264,11 +273,7 @@ for (const durable of [true, false])
             ),
           ).toBe(false);
           if (durable) {
-            const entry = page.getByRole('button', {
-              name: '语音对话',
-              exact: true,
-            });
-            await entry.click();
+            await openVoice();
             await dialog.getByRole('button', { name: '开始语音对话' }).click();
             await expect(dialog.getByRole('status')).toHaveText('正在听你说', {
               timeout: 60_000,

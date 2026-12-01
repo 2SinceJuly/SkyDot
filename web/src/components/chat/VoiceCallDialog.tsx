@@ -108,11 +108,12 @@ export function VoiceCallDialog({
       <DialogTrigger asChild>
         <button
           type="button"
-          className="product-icon-action shrink-0"
+          className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-2 text-sm font-medium text-foreground hover:bg-accent"
           title="语音对话"
           aria-label="语音对话"
         >
-          <Phone size={18} aria-hidden="true" />
+          <Phone size={16} aria-hidden="true" />
+          语音对话
         </button>
       </DialogTrigger>
       <DialogContent className="max-h-[min(90dvh,48rem)] overflow-y-auto sm:max-w-md">

@@ -73,7 +73,7 @@ With both Goal and Durable rollout flags enabled, `POST /api/goals` in an author
 
 ### 连续语音对话
 
-个人 Dot 的聊天页提供「语音对话」。首次开通需要中文离线模型、麦克风授权和设备朗读音色。每次开始会使用独立对话记录，位于 Dot 的历史列表中。停顿或点击「结束说话」后发送识别文字；答复播放完毕后可继续说话，静音和离开页面都会关闭麦克风。
+在个人 Dot 聊天页打开「对话详情 → 语音对话」。开始前需准备中文离线模型、麦克风权限和设备朗读音色。每次开始会使用独立对话记录，位于 Dot 的历史列表中。停顿或点击「结束说话」后发送识别文字。答复播放完毕后可继续说话，静音和离开页面都会关闭麦克风。
 
 语音对话按普通对话调用 `POST /api/messages`，使用已有请求标识重试。`GET /api/groups/:jid/messages?agentId=<sessionId>&replyTo=<messageId>` 按所属会话查找该输入的最终答复，返回 `{reply: {id, content} | null}`。工作区权限和会话归属检查与消息读取一致。
 
