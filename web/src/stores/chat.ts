@@ -473,6 +473,7 @@ interface ChatState {
     content: string,
     attachments?: Array<{ data: string; mimeType: string }>,
     followUpBehavior?: FollowUpMode,
+    onAccepted?: (messageId: string) => void,
   ) => Promise<boolean>;
   refreshAgentMessages: (jid: string, agentId: string) => Promise<void>;
   // Runner state sync
@@ -3601,9 +3602,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // Apply saved conversation order from localStorage (only to conversations)
         let orderedAgents = visibleAgents;
         try {
-          const savedOrder = localStorage.getItem(
-            `skydot-agent-order-${jid}`,
-          );
+          const savedOrder = localStorage.getItem(`skydot-agent-order-${jid}`);
           if (savedOrder) {
             const ids: string[] = JSON.parse(savedOrder);
             const conversations = visibleAgents.filter(
@@ -3841,8 +3840,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     jid,
     agentId,
     content,
-    attachments?,
+    attachments,
     followUpBehavior = 'queue',
+    onAccepted,
   ) => {
     const normalizedAttachments =
       attachments && attachments.length > 0
@@ -3872,6 +3872,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         runId?: string;
       }>('/api/messages', { ...input, requestId: receipt.requestId });
       receipt.acknowledge();
+      onAccepted?.(data.messageId);
       if (data.disposition === 'started' && data.runId) {
         get().handleRunStarted(`${jid}#agent:${agentId}`, data.runId);
       }

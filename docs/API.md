@@ -71,6 +71,12 @@ With both Goal and Durable rollout flags enabled, `POST /api/goals` in an author
 
 在聊天输入区打开「本机听写 → 导入录音」可选取设备上的音频。浏览器先检查时长和大小，再在本机转写并提供逐段回听。每个文件最长 15 分钟，最大 40 MB。用户选中的文字在确认后加入当前草稿，文件和未选片段留在设备上。
 
+### 连续语音对话
+
+个人 Dot 的聊天页提供「语音对话」。首次开通需要中文离线模型、麦克风授权和设备朗读音色。每次开始会使用独立对话记录，位于 Dot 的历史列表中。停顿或点击「结束说话」后发送识别文字；答复播放完毕后可继续说话，静音和离开页面都会关闭麦克风。
+
+语音对话按普通对话调用 `POST /api/messages`，使用已有请求标识重试。`GET /api/groups/:jid/messages?agentId=<sessionId>&replyTo=<messageId>` 按所属会话查找该输入的最终答复，返回 `{reply: {id, content} | null}`。工作区权限和会话归属检查与消息读取一致。
+
 ### Durable 产品 Session（可选 Host rollout）
 
 `SKYDOT_DURABLE_RUNTIME=true` 仅影响新建的已授权 Host conversation Session。现有、主会话及 Docker 会话继续原执行路径，已创建 Session 的引擎不随开关或重启改变。创建 `/api/groups/:jid/sessions`（兼容 `/agents`）可携带 `requestId` 或 `Idempotency-Key`；同一标识和参数返回同一会话，不同参数返回冲突。

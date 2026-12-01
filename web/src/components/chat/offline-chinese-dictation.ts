@@ -15,7 +15,9 @@ export function supportsOfflineDictation() {
 }
 
 /** One worker and model per open dialog. Microphone audio is kept in memory. */
-export function createChineseDictation() {
+export function createChineseDictation(
+  observe?: (stream: MediaStream, finish: () => void) => () => void,
+) {
   const model = createChineseAudioModel();
   class ChineseRecognition implements Recognition {
     lang = 'zh-CN';
@@ -27,6 +29,7 @@ export function createChineseDictation() {
     onend: Recognition['onend'] = null;
     onprocessing?: () => void;
     private recorder?: MediaRecorder;
+    private stopObserving?: () => void;
     private stream?: MediaStream;
     private timer?: ReturnType<typeof setTimeout>;
     private cancelled = false;
@@ -44,6 +47,8 @@ export function createChineseDictation() {
     }
 
     private releaseMic() {
+      this.stopObserving?.();
+      this.stopObserving = undefined;
       clearTimeout(this.timer);
       this.stream?.getTracks().forEach((track) => track.stop());
       this.stream = undefined;
@@ -80,6 +85,7 @@ export function createChineseDictation() {
           }
         };
         recorder.start();
+        this.stopObserving = observe?.(stream, () => this.stop());
         this.timer = setTimeout(() => this.stop(), 90_000);
         this.onstart?.();
       } catch (error) {

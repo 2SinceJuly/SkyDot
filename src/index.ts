@@ -181,6 +181,7 @@ import {
   deleteMessagesForChatJid,
   storeMessageDirect,
   commitMessageWithOptionalProjection,
+  commitConversationAnswer,
   storeScheduledGroupPromptAndCompleteRun,
   storeScheduledGroupWorkspaceResultAndFinalize,
   updateLatestMessageTokenUsage,
@@ -15249,6 +15250,7 @@ async function processAgentConversation(
     return true;
   };
   interface AdmittedWarmAgentInput {
+    inputMessageIds: string[];
     sourceJid: string | null;
     imJid: string | null;
     runtime?: ChannelTurnRuntime;
@@ -15397,7 +15399,17 @@ async function processAgentConversation(
         agentChannelTurnRuntimes.set(inputTurnId, nextRuntime);
         agentChannelOutboxScopesByInput.set(inputTurnId, nextScope);
       }
+      const exactInputs = coveredInputs?.length
+        ? coveredInputs
+        : [
+            {
+              id: inputCursor?.id ?? inputTurnId,
+              sourceJid: newSourceJid ?? undefined,
+            },
+          ];
+      const exactInputIds = [...new Set(exactInputs.map((input) => input.id))];
       admittedWarmAgentInputs.set(inputTurnId, {
+        inputMessageIds: exactInputIds,
         sourceJid: newSourceJid,
         imJid: targetSourceJid,
         runtime: nextRuntime,
@@ -15406,11 +15418,6 @@ async function processAgentConversation(
       });
       agentAnyReplyProjectedByInput.set(inputTurnId, false);
       agentGenuineReplyDeliveredByInput.set(inputTurnId, false);
-      const exactInputs =
-        coveredInputs && coveredInputs.length > 0
-          ? coveredInputs
-          : [{ id: inputTurnId, sourceJid: newSourceJid ?? undefined }];
-      const exactInputIds = [...new Set(exactInputs.map((input) => input.id))];
       agentProcessingIndicatorInputsByCompletion.set(
         inputTurnId,
         exactInputIds,
@@ -16577,11 +16584,20 @@ async function processAgentConversation(
             ? codingCapture
             : undefined;
         let captureReady = false;
-        const persistedMsgId = captureForAnswer
-          ? commitMessageWithOptionalProjection(writeFinalMessage, (id) => {
-              captureReady = finalizeCodingMem0Capture(captureForAnswer.id, id);
-            })
-          : writeFinalMessage();
+        const persistedMsgId = commitConversationAnswer(
+          virtualChatJid,
+          dbTurnId,
+          admittedWarmAgentInputs.get(dbTurnId)?.inputMessageIds,
+          () =>
+            captureForAnswer
+              ? commitMessageWithOptionalProjection(writeFinalMessage, (id) => {
+                  captureReady = finalizeCodingMem0Capture(
+                    captureForAnswer.id,
+                    id,
+                  );
+                })
+              : writeFinalMessage(),
+        );
         if (captureReady && captureForAnswer)
           void dispatchCodingMem0Capture(captureForAnswer.id).catch(() => {});
         if (holdReason) {

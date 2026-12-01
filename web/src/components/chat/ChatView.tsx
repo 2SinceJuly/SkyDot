@@ -85,6 +85,7 @@ import { CHANNEL_LABEL } from '../settings/channel-meta';
 import { getAgentProfileDisplayName } from '../../utils/agent-product';
 import { normalizeInteractionMode } from '../../lib/interaction-mode';
 import { WorkspaceInteractionModeDialog } from './WorkspaceInteractionModeDialog';
+import { VoiceCallDialog } from './VoiceCallDialog';
 
 /** Sentinel value for binding the main conversation (vs. a specific agent) */
 const MAIN_BINDING = '__main__' as const;
@@ -1241,6 +1242,20 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
               </div>
             </details>
           </div>
+          {currentUser &&
+            canModifyWorkspaceConfig &&
+            group.kind !== 'feishu' &&
+            (group.agent_profile_id || group.is_my_home) && (
+              <VoiceCallDialog
+                key={
+                  currentUser.id + ':' + groupJid + ':' + (activeAgentTab ?? '')
+                }
+                owner={currentUser.id}
+                jid={groupJid}
+                folder={group.folder}
+                name={agentProfileLabel}
+              />
+            )}
           {(!navigation || desktopNavigation) && (
             <button
               className="product-icon-action"
