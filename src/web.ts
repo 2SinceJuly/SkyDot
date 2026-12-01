@@ -58,6 +58,8 @@ import memoryRoutes from './routes/memory.js';
 import configRoutes, { injectConfigDeps } from './routes/config.js';
 import tasksRoutes from './routes/tasks.js';
 import goalRoutes from './routes/goals.js';
+import webPushRoutes from './routes/web-push.js';
+import { notifyCompletedDot } from './web-push.js';
 import teamOverviewRoutes from './routes/team-overview.js';
 import githubTriggerRoutes from './routes/github-triggers.js';
 import personalMemoryRoutes from './routes/personal-memory.js';
@@ -291,6 +293,7 @@ app.route('/api/memory', memoryRoutes);
 app.route('/api/config', configRoutes);
 app.route('/api/tasks', tasksRoutes);
 app.route('/api/goals', goalRoutes);
+app.route('/api/web-push', webPushRoutes);
 app.route('/api/team-overview', teamOverviewRoutes);
 app.route('/api/github-goals', githubTriggerRoutes);
 app.route('/api/personal-memory', personalMemoryRoutes);
@@ -3287,6 +3290,9 @@ export function broadcastRunFinished(
   const jid = normalizeRuntimeJid(chatJid);
   const allowedUserIds = getGroupAllowedUserIds(baseJid);
   const current = activeLogicalRuns.get(jid);
+
+  if (reason === 'completed')
+    setImmediate(() => void notifyCompletedDot(chatJid, runId));
 
   // Always publish the exact terminal event so clients can fence it. Only
   // mutate server-side projection when it still belongs to this attempt.
