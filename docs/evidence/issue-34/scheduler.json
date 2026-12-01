@@ -1,14 +1,8 @@
 {
   "tools": {
     "regionalInstants": [
-      [
-        "Asia/Tokyo",
-        "2028-01-10T00:00:00.000Z"
-      ],
-      [
-        "America/New_York",
-        "2028-01-10T14:00:00.000Z"
-      ]
+      ["Asia/Tokyo", "2028-01-10T00:00:00.000Z"],
+      ["America/New_York", "2028-01-10T14:00:00.000Z"]
     ],
     "edited": "2028-01-10T09:00:00.000Z"
   },

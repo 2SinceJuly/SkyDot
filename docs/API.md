@@ -379,6 +379,7 @@ Legacy 渠道 facade 位于 `/api/config/user-im/*`，涵盖飞书、Telegram、
 - 在 `POST /api/tasks` 中传入 `action_source: { chatJid, messageId, line, hash }`，以及核对过的 `prompt` 和将来的一次性执行时间，创建个人主工作区的独立任务。相同来源行重复提交返回已有任务。已进回收站的任务可以恢复。
 - `GET /api/tasks/:id/message-source` 复核任务及来源对话访问权、选中行摘要，返回该行和前后最多两行。来源变化或不可见时返回 404。
 - `GET /api/tasks/attention`：当前用户被阻断或等待确认的持久工作，不依赖 Personal Goals
+- `GET /api/tasks/briefing?tz=Asia%2FShanghai` 读取当前用户在设备时区的今日简报。返回 `asOf`、昨天起点 `since`、明天起点 `nextDay`，以及待处理工作 `attention`、每项任务最近的结束记录 `runs`、今日剩余安排 `upcoming`。三个同名可选页码参数均从 1 开始，各栏返回 `items`、`total`、`page`、`pages`。无效时区或页码返回 400。
 
 `SKYDOT_DURABLE_MAIN=true`（同时需要 `SKYDOT_DURABLE_RUNTIME=true` 和 Host 工作区）让还没有助手回复的主会话改走 Pi Durable，并在界面上打开那条对话。已经有编码助手回复的主会话保持原路径。`SKYDOT_CLOUD_MAX_MODEL_STEPS` 可把新的 Cloud 会话步数上限从 24 调到 1–64。自动批准的只读电脑调用不计入每会话 100 条 MCP 审批上限。
 
