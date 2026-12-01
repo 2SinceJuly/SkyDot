@@ -148,7 +148,7 @@ let db: InstanceType<typeof Database>;
  * restating the number. Hardcoding it meant every schema bump edited a dozen
  * unrelated test files, which is churn that hides real assertion changes.
  */
-export const CURRENT_SCHEMA_VERSION = 109;
+export const CURRENT_SCHEMA_VERSION = 110;
 
 export function isDatabaseInitialized(): boolean {
   return Boolean(db?.open);
@@ -642,6 +642,19 @@ export function initDatabase(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_next_run ON scheduled_tasks(next_run);
     CREATE INDEX IF NOT EXISTS idx_status ON scheduled_tasks(status);
+
+    -- v109 -> v110: selected message anchors, with no historical source inferred.
+    CREATE TABLE IF NOT EXISTS chat_action_sources (
+      task_id TEXT PRIMARY KEY REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+      owner_id TEXT NOT NULL,
+      chat_jid TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      line_index INTEGER NOT NULL,
+      line_hash TEXT NOT NULL
+    );
+    -- Legacy stores with unrelated FK orphans can run with foreign_keys=OFF.
+    CREATE TRIGGER IF NOT EXISTS forget_chat_action_source AFTER DELETE ON scheduled_tasks
+      BEGIN DELETE FROM chat_action_sources WHERE task_id=OLD.id; END;
 
     CREATE TABLE IF NOT EXISTS task_run_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -11930,6 +11943,69 @@ export function unpinGroup(userId: string, jid: string): void {
 }
 
 // --- Web API accessors ---
+
+export function getActionMessage(chatJid: string, id: string) {
+  return db
+    .prepare(
+      `SELECT id, chat_jid, timestamp, sender, sender_name,
+    CAST(content AS TEXT) AS content, is_from_me, delivery_status, source_kind FROM messages
+    WHERE chat_jid=? AND id=? AND length(CAST(content AS BLOB)) <= 65536`,
+    )
+    .get(chatJid, id) as SearchHistoryRow | undefined;
+}
+
+export interface ChatActionSource {
+  chatJid: string;
+  messageId: string;
+  line: number;
+  hash: string;
+}
+export function getChatActionSource(taskId: string, ownerId: string) {
+  return db
+    .prepare(
+      `SELECT chat_jid AS chatJid, message_id AS messageId,
+    line_index AS line, line_hash AS hash FROM chat_action_sources WHERE task_id=? AND owner_id=?`,
+    )
+    .get(taskId, ownerId) as ChatActionSource | undefined;
+}
+
+export function createChatActionTask(
+  task: CreateTaskInput & { created_by: string },
+  source: ChatActionSource,
+  verify: (existing: ScheduledTask | undefined) => boolean,
+): 'created' | 'existing' | 'unavailable' | 'deleted' | 'past' {
+  return db
+    .transaction(() => {
+      const existing = getTaskById(task.id);
+      if (!verify(existing)) return 'unavailable' as const;
+      if (existing) {
+        if (
+          existing.created_by !== task.created_by ||
+          !getChatActionSource(task.id, task.created_by)
+        )
+          return 'unavailable' as const;
+        return existing.deleted_at
+          ? ('deleted' as const)
+          : ('existing' as const);
+      }
+      if (!task.next_run || !(Date.parse(task.next_run) > Date.now()))
+        return 'past' as const;
+      createTask(task);
+      db.prepare(
+        `INSERT INTO chat_action_sources(task_id, owner_id, chat_jid, message_id, line_index, line_hash)
+      VALUES(?,?,?,?,?,?)`,
+      ).run(
+        task.id,
+        task.created_by,
+        source.chatJid,
+        source.messageId,
+        source.line,
+        source.hash,
+      );
+      return 'created' as const;
+    })
+    .immediate();
+}
 
 /** Limit the indexed scan on each authorised channel before merging a Home
  * transcript. Fetch bodies only for the resulting window, never attachments. */
