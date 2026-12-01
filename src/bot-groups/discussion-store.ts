@@ -499,6 +499,7 @@ export function admitDiscussionForMessage(
   groupId: string,
   rootMessageId: string,
   mentions: string[],
+  directedReply = false,
 ) {
   const settings = getDiscussionSettings(groupId);
   if (!settings?.enabled) return false;
@@ -506,6 +507,7 @@ export function admitDiscussionForMessage(
   if (member.role !== 'owner') return true; // readable shared context is not execution authority
   const live = activeDiscussions().find((r) => r.group_id === groupId);
   if (live) {
+    if (directedReply) throw fail('BOT_GROUP_REPLY_WOULD_DISCUSS');
     // Once a discussion owns the Group, a dispatched message (including one
     // with explicit @ mentions) joins that canonical run. It must not open a
     // parallel Handoff while the current turn is frozen.
@@ -531,6 +533,7 @@ export function admitDiscussionForMessage(
       mentions.some((id) => !settings.participant_profile_ids.includes(id)))
   )
     return false;
+  if (directedReply) throw fail('BOT_GROUP_REPLY_WOULD_DISCUSS');
   const slots = [
     ...new Set([...mentions, ...settings.participant_profile_ids]),
   ];
