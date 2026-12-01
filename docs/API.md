@@ -24,6 +24,7 @@
 | `/api/workspaces`                  | `src/routes/workspaces.ts`         | Agent-first 工作区投影        |
 | `/api/bot-groups`                  | `src/routes/bot-groups.ts`         | 群成员、时间线与回执          |
 | `/api/agent-profiles`              | `src/routes/agent-profiles.ts`     | 产品级 Agent                  |
+| `/api/feed-subscriptions`          | `src/routes/feed-subscriptions.ts` | Dot 的公开来源订阅与增量检查  |
 | `/api/channel-accounts`            | `src/routes/channel-accounts.ts`   | 多渠道账号                    |
 | `/api/config`                      | `src/routes/config.ts`             | Provider、系统与兼容渠道配置  |
 | `/api/tasks`                       | `src/routes/tasks.ts`              | 定时任务和运行                |
@@ -47,6 +48,13 @@
 | `/api/browse`                      | `src/routes/browse.ts`             | Host 目录选择                 |
 | `/api`                             | `src/routes/monitor.ts`            | 健康、状态和 Docker 构建      |
 | `/api/messages`、`/api/follow-ups` | `src/web.ts`                       | 消息发送和 Follow-up          |
+
+## Dot 的公开来源订阅
+
+- `GET /api/feed-subscriptions?jid=…` 列出本人指定 Dot 的订阅与最近检查结果。
+- `POST /api/feed-subscriptions/preview` 接收 `jid`、公开 HTTPS `source` 与可选的 `keywords` 字符串数组。`POST /api/feed-subscriptions` 使用相同字段确认关注，以当时的内容建立基线。同一 Dot 重复确认同一地址会返回已有订阅。
+- `PATCH /api/feed-subscriptions/:id` 需带当前 `revision` 和 `action`，支持 `check`、`pause`、`resume`、`keywords`。`DELETE /api/feed-subscriptions/:id?revision=…` 取消关注，移除检查记录与去重状态，已投递的聊天消息保留。
+- 每小时读取来源前 64 条，匹配标题或摘要中的任一关键词。单次最多投递 32 篇，余下条目在下次执行时继续投递。来源离线期间已从发布方列表移除的文章无法补取。
 
 ## 认证
 
