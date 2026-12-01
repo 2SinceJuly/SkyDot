@@ -26,7 +26,11 @@ import { mediumTap } from '../../hooks/useHaptic';
 import { useDisplayMode } from '../../hooks/useDisplayMode';
 import { formatThinkingDuration } from '../../utils/thinking-duration';
 import { resolveAgentDisplayIdentity } from '../../utils/agent-identity';
-import { getPresentedMessageContent } from '../../lib/message-presentation';
+import {
+  getPresentedMessageContent,
+  quoteMessage,
+  type MessageQuote,
+} from '../../lib/message-presentation';
 import { getMessageDisplayTimestamp } from '../../lib/message-timeline';
 import {
   getAuthoritativeTokenBreakdown,
@@ -43,6 +47,7 @@ const ShareImageDialog = lazy(() =>
 
 interface MessageBubbleProps {
   message: Message;
+  onQuote?: (quote: MessageQuote) => void;
   showTime: boolean;
   showAuthor?: boolean;
   thinkingContent?: string;
@@ -215,6 +220,7 @@ function TokenUsageDisplay({
 export const MessageBubble = memo(
   function MessageBubble({
     message,
+    onQuote,
     showTime,
     showAuthor = true,
     thinkingContent,
@@ -259,6 +265,18 @@ export const MessageBubble = memo(
     const { mode: displayMode } = useDisplayMode();
     const isUser = !message.is_from_me;
     const presentedContent = getPresentedMessageContent(message);
+    const selectQuote =
+      onQuote && presentedContent.trim()
+        ? () =>
+            onQuote(
+              quoteMessage(
+                isUser
+                  ? message.sender_name || currentUser?.display_name || '我'
+                  : agentIdentity.name,
+                presentedContent,
+              ),
+            )
+        : undefined;
     const completedWorkflowRuns = message.workflow_runs?.filter(
       (run) => run.status !== 'running',
     );
@@ -573,6 +591,7 @@ export const MessageBubble = memo(
           {contextMenu && (
             <MessageContextMenu
               content={presentedContent}
+              onQuote={selectQuote}
               position={contextMenu}
               onClose={() => {
                 setContextMenu(null);
@@ -660,6 +679,7 @@ export const MessageBubble = memo(
           {contextMenu && (
             <MessageContextMenu
               content={presentedContent}
+              onQuote={selectQuote}
               position={contextMenu}
               onClose={() => {
                 setContextMenu(null);
@@ -852,6 +872,7 @@ export const MessageBubble = memo(
         {contextMenu && (
           <MessageContextMenu
             content={presentedContent}
+            onQuote={selectQuote}
             position={contextMenu}
             onClose={() => {
               setContextMenu(null);
@@ -880,6 +901,8 @@ export const MessageBubble = memo(
     );
   },
   (prev, next) =>
+    prev.onQuote === next.onQuote &&
+    prev.message.sender_name === next.message.sender_name &&
     prev.message.id === next.message.id &&
     prev.message.content === next.message.content &&
     prev.message.token_usage === next.message.token_usage &&
