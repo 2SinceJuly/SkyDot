@@ -96,6 +96,10 @@ jobs:
   cloud-authority:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/2', '2/2']
     env:
       WRANGLER_SEND_METRICS: 'false'
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -115,4 +119,4 @@ jobs:
       - name: Bundle actual Worker without deployment
         run: npm --prefix apps/cloud-agent run build
       - name: Actual workerd to Node authority and encrypted Provider HTTP integration
-        run: npm run test:cloud-authority
+        run: npm run test:cloud-authority -- --shard=${{ matrix.shard }}
