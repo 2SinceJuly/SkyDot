@@ -96,6 +96,9 @@ import {
   getChannelMount,
   getJidsByFolder,
   storeMessageDirect,
+  commitWebInputOnce,
+  finalizeWebInputReceipt,
+  type WebInputRequest,
   deleteUserSession,
   updateSessionLastActive,
   getAgent,
@@ -533,35 +536,60 @@ app.post('/api/messages', authMiddleware, async (c) => {
     }
   }
 
-  if (agentId) {
-    const result = await handleAgentConversationMessage(
-      chatJid,
-      agentId,
-      content.trim(),
-      authUser.id,
-      authUser.display_name || authUser.username,
-      attachments,
-      followUpBehavior,
-    );
-    if (!result.ok) return c.json({ error: result.error }, result.status);
-    return c.json({ success: true, ...result });
-  }
-
-  const result = await handleWebUserMessage(
-    chatJid,
-    content.trim(),
-    attachments,
-    authUser.id,
-    authUser.display_name || authUser.username,
-    followUpBehavior,
-  );
+  const requestKey =
+    validation.data.requestId ?? c.req.header('Idempotency-Key')?.trim();
+  if (requestKey !== undefined && (!requestKey || requestKey.length > 128))
+    return c.json({ error: 'Invalid request identifier' }, 400);
+  const request: WebInputRequest | undefined = requestKey
+    ? {
+        key: requestKey,
+        digest: crypto
+          .createHash('sha256')
+          .update(
+            JSON.stringify([
+              chatJid,
+              agentId ?? null,
+              validation.data.expectedAgentProfileId ?? null,
+              content.trim(),
+              attachments ?? [],
+              followUpBehavior,
+            ]),
+          )
+          .digest('hex'),
+      }
+    : undefined;
+  const result = agentId
+    ? await handleAgentConversationMessage(
+        chatJid,
+        agentId,
+        content.trim(),
+        authUser.id,
+        authUser.display_name || authUser.username,
+        attachments,
+        followUpBehavior,
+        request,
+      )
+    : await handleWebUserMessage(
+        chatJid,
+        content.trim(),
+        attachments,
+        authUser.id,
+        authUser.display_name || authUser.username,
+        followUpBehavior,
+        request,
+      );
   if (!result.ok) return c.json({ error: result.error }, result.status);
-  return c.json({
-    success: true,
+  const receipt = {
     messageId: result.messageId,
     timestamp: result.timestamp,
     disposition: result.disposition,
     runId: result.runId,
+  };
+  if (request?.inboxId) finalizeWebInputReceipt(request, receipt);
+  return c.json({
+    success: true,
+    ...(agentId ? { ok: true } : {}),
+    ...receipt,
   });
 });
 
@@ -685,6 +713,7 @@ async function handleWebUserMessage(
   userId = 'web-user',
   displayName = 'Web',
   followUpBehavior: FollowUpMode = 'queue',
+  request?: WebInputRequest,
 ): Promise<
   | {
       ok: true;
@@ -695,7 +724,7 @@ async function handleWebUserMessage(
     }
   | {
       ok: false;
-      status: 404 | 500;
+      status: 404 | 409 | 500;
       error: string;
     }
 > {
@@ -741,26 +770,43 @@ async function handleWebUserMessage(
   // early and injected into Claude as a best-effort queued_command attachment.
   const queueForLater = !!activeRunId;
   const deliveryStatus = activeRunId ? 'queued' : null;
-  storeMessageDirect(
-    messageId,
-    chatJid,
-    userId,
-    displayName,
-    content,
-    timestamp,
-    false,
-    {
-      attachments: attachmentsStr,
-      meta: activeRunId
-        ? {
-            deliveryMode: effectiveFollowUpBehavior,
-            deliveryStatus,
-            deliveryRunId: activeRunId,
-            deliveryUpdatedAt: timestamp,
-          }
-        : undefined,
-    },
-  );
+  const writeInput = () =>
+    storeMessageDirect(
+      messageId,
+      chatJid,
+      userId,
+      displayName,
+      content,
+      timestamp,
+      false,
+      {
+        attachments: attachmentsStr,
+        meta: activeRunId
+          ? {
+              deliveryMode: effectiveFollowUpBehavior,
+              deliveryStatus,
+              deliveryRunId: activeRunId,
+              deliveryUpdatedAt: timestamp,
+            }
+          : undefined,
+      },
+    );
+
+  if (request) {
+    const replay = commitWebInputOnce(
+      request,
+      chatJid,
+      userId,
+      {
+        messageId,
+        timestamp,
+        disposition: activeRunId ? 'queued' : 'started',
+        runId: activeRunId ?? undefined,
+      },
+      writeInput,
+    );
+    if (replay) return replay;
+  } else writeInput();
 
   broadcastNewMessage(chatJid, {
     id: messageId,
@@ -1082,6 +1128,7 @@ async function handleAgentConversationMessage(
   displayName: string,
   attachments?: Array<{ type: 'image'; data: string; mimeType?: string }>,
   followUpBehavior: FollowUpMode = 'queue',
+  request?: WebInputRequest,
 ): Promise<
   | {
       ok: true;
@@ -1090,7 +1137,7 @@ async function handleAgentConversationMessage(
       disposition: 'started' | 'queued' | 'steered';
       runId?: string;
     }
-  | { ok: false; status: 404 | 500; error: string }
+  | { ok: false; status: 404 | 409 | 500; error: string }
 > {
   if (!deps) {
     return { ok: false, status: 500, error: 'Server not initialized' };
@@ -1152,26 +1199,42 @@ async function handleAgentConversationMessage(
   const deliveryStatus = activeRunId ? 'queued' : null;
 
   ensureChatExists(virtualChatJid);
-  storeMessageDirect(
-    messageId,
-    virtualChatJid,
-    userId,
-    displayName,
-    content,
-    timestamp,
-    false,
-    {
-      attachments: attachmentsStr,
-      meta: activeRunId
-        ? {
-            deliveryMode: effectiveFollowUpBehavior,
-            deliveryStatus,
-            deliveryRunId: activeRunId,
-            deliveryUpdatedAt: timestamp,
-          }
-        : undefined,
-    },
-  );
+  const writeInput = () =>
+    storeMessageDirect(
+      messageId,
+      virtualChatJid,
+      userId,
+      displayName,
+      content,
+      timestamp,
+      false,
+      {
+        attachments: attachmentsStr,
+        meta: activeRunId
+          ? {
+              deliveryMode: effectiveFollowUpBehavior,
+              deliveryStatus,
+              deliveryRunId: activeRunId,
+              deliveryUpdatedAt: timestamp,
+            }
+          : undefined,
+      },
+    );
+  if (request) {
+    const replay = commitWebInputOnce(
+      request,
+      virtualChatJid,
+      userId,
+      {
+        messageId,
+        timestamp,
+        disposition: activeRunId ? 'queued' : 'started',
+        runId: activeRunId ?? undefined,
+      },
+      writeInput,
+    );
+    if (replay) return replay;
+  } else writeInput();
   updateAgentContextInfo(agentId, { last_active_at: timestamp });
 
   // Auto-title: show a quick placeholder derived from the first user message.
