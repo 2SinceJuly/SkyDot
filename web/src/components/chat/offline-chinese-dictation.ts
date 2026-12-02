@@ -1,25 +1,22 @@
-import workerUrl from '@lichess-org/vosk-browser/dist/vosk.worker.js?url';
-import wasmUrl from '@lichess-org/vosk-browser/dist/vosk.wasm?url';
-import type { ServerMessage } from '@lichess-org/vosk-browser/dist/vosk.interfaces';
-import { withBasePath } from '../../utils/url';
+import {
+  createChineseAudioModel,
+  joinChineseWords,
+  recognizeAudio,
+  supportsAudioFiles,
+} from './local-chinese-audio';
 import type { LocalSpeech, Recognition } from './LocalDictation';
 
 export function supportsOfflineDictation() {
   return (
-    window.isSecureContext &&
+    supportsAudioFiles() &&
     !!navigator.mediaDevices?.getUserMedia &&
-    typeof MediaRecorder !== 'undefined' &&
-    typeof OfflineAudioContext !== 'undefined' &&
-    typeof Worker !== 'undefined' &&
-    typeof WebAssembly !== 'undefined'
+    typeof MediaRecorder !== 'undefined'
   );
 }
 
 /** One worker and model per open dialog. Microphone audio is kept in memory. */
 export function createChineseDictation() {
-  let worker: Worker | undefined;
-  let ready = false;
-  let cancelLoad: (() => void) | undefined;
+  const model = createChineseAudioModel();
   class ChineseRecognition implements Recognition {
     lang = 'zh-CN';
     processLocally = true;
@@ -33,45 +30,17 @@ export function createChineseDictation() {
     private stream?: MediaStream;
     private timer?: ReturnType<typeof setTimeout>;
     private cancelled = false;
-    private id = crypto.randomUUID();
-
+    private controller = new AbortController();
     static async available() {
-      return ready ? ('available' as const) : ('downloadable' as const);
+      return model.ready ? ('available' as const) : ('downloadable' as const);
     }
     static async install() {
-      if (ready) return true;
-      worker = new Worker(workerUrl, { type: 'module' });
-      const target = worker;
-      return new Promise<boolean>((resolve) => {
-        const done = (success: boolean) => {
-          window.clearTimeout(timeout);
-          cancelLoad = undefined;
-          ready = success;
-          target.onmessage = null;
-          target.onerror = null;
-          if (!success) {
-            target.terminate();
-            worker = undefined;
-          }
-          resolve(success);
-        };
-        const timeout = window.setTimeout(() => done(false), 16 * 60_000);
-        cancelLoad = () => done(false);
-        target.onmessage = ({ data }: MessageEvent<ServerMessage>) => {
-          if (!data) return;
-          if (data.event === 'load') done(data.result);
-          else if (data.event === 'error') done(false);
-        };
-        target.onerror = () => done(false);
-        target.postMessage({
-          action: 'load',
-          modelUrl: new URL(
-            withBasePath('/api/dictation/models/vosk-model-small-cn-0.22.zip'),
-            location.origin,
-          ).href,
-          wasmUrl: new URL(wasmUrl, location.href).href,
-        });
-      });
+      try {
+        await model.load();
+        return true;
+      } catch {
+        return false;
+      }
     }
 
     private releaseMic() {
@@ -129,75 +98,28 @@ export function createChineseDictation() {
     abort() {
       this.cancelled = true;
       this.stop();
-      if (worker) {
-        worker.onmessage = null;
-        worker.onerror = null;
-      }
+      this.controller.abort();
     }
     private async transcribe(blob: Blob) {
       try {
         const decoder = new OfflineAudioContext(1, 1, 16000);
         const audio = await decoder.decodeAudioData(await blob.arrayBuffer());
-        if (this.cancelled || !worker) return;
-        const target = worker;
-        const samples = audio.getChannelData(0);
-        const stride = 4000;
-        let pending = Math.ceil(samples.length / stride) + 1; // one reply per block and one final flush
-        const phrases: string[] = [];
-        target.onmessage = ({ data }: MessageEvent<ServerMessage>) => {
-          if (
-            this.cancelled ||
-            !data ||
-            !('recognizerId' in data) ||
-            data.recognizerId !== this.id
-          )
-            return;
-          if (data.event === 'error') {
-            this.failed('recognition-failed');
-            return;
-          }
-          if (data.event === 'result' && data.result.text)
-            phrases.push(data.result.text);
-          if (--pending > 0) return;
-          clearTimeout(this.timer);
-          target.onmessage = null;
-          target.onerror = null;
-          const transcript = phrases
-            .join(' ')
-            .replace(/(?<=\p{Script=Han}) +(?=\p{Script=Han})/gu, '')
-            .trim();
-          if (transcript)
-            this.onresult?.({
-              resultIndex: 0,
-              results: [{ isFinal: true, 0: { transcript } }],
-            });
-          this.onend?.();
-        };
-        target.onerror = () => this.failed('recognition-failed');
-        this.timer = setTimeout(
-          () => this.failed('recognition-failed'),
-          90_000,
+        if (this.cancelled) return;
+        const segments = await recognizeAudio(
+          await model.load(),
+          audio,
+          this.controller.signal,
         );
-        target.postMessage({
-          action: 'create',
-          recognizerId: this.id,
-          sampleRate: audio.sampleRate,
-        });
-        for (let i = 0; i < samples.length; i += stride) {
-          const data = samples
-            .slice(i, i + stride)
-            .map((value) => value * 32768);
-          target.postMessage(
-            {
-              action: 'audioChunk',
-              recognizerId: this.id,
-              sampleRate: audio.sampleRate,
-              data,
-            },
-            [data.buffer],
-          );
-        }
-        target.postMessage({ action: 'remove', recognizerId: this.id });
+        if (this.cancelled) return;
+        const transcript = joinChineseWords(
+          segments.map((segment) => segment.text),
+        );
+        if (transcript)
+          this.onresult?.({
+            resultIndex: 0,
+            results: [{ isFinal: true, 0: { transcript } }],
+          });
+        this.onend?.();
       } catch {
         if (!this.cancelled) this.failed('recognition-failed');
       }
@@ -206,11 +128,6 @@ export function createChineseDictation() {
   const Speech: LocalSpeech = ChineseRecognition;
   return {
     Speech,
-    dispose() {
-      cancelLoad?.();
-      worker?.terminate();
-      worker = undefined;
-      ready = false;
-    },
+    dispose: model.dispose,
   };
 }

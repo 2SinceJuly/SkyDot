@@ -108,6 +108,28 @@ test('browsers with only remote recognition keep keyboard input', async ({
   });
   const input = await openChat(page);
   await expect(page.getByRole('button', { name: '本机听写' })).toHaveCount(0);
+  await page.getByRole('button', { name: '转写本地录音' }).click();
+  const file = page.getByLabel('本地录音', { exact: true });
+  await expect(file).toBeVisible();
+  await file.setInputFiles({
+    name: 'empty.wav',
+    mimeType: 'audio/wav',
+    buffer: Buffer.alloc(0),
+  });
+  await expect(page.getByRole('alert')).toHaveText(/非空且不超过 40 MB/);
+  await file.evaluate((el) => {
+    const input = el as HTMLInputElement,
+      dt = new DataTransfer();
+    dt.items.add(
+      new File([new Uint8Array(40 * 1024 * 1024 + 1)], 'too-large.wav', {
+        type: 'audio/wav',
+      }),
+    );
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect(page.getByRole('alert')).toHaveText(/非空且不超过 40 MB/);
+  await page.keyboard.press('Escape');
   await input.fill('继续输入');
   await expect(
     page.getByRole('button', { name: '发送消息', exact: true }),

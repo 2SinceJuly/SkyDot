@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Mic } from 'lucide-react';
+import { AudioLines, Mic } from 'lucide-react';
 import { Button } from '../ui/button';
 import {
   Dialog,
@@ -12,6 +12,9 @@ import {
   DialogTrigger,
 } from '../ui/dialog';
 import { Textarea } from '../ui/textarea';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { LocalAudioNotes } from './LocalAudioNotes';
+import { supportsAudioFiles } from './local-chinese-audio';
 import {
   createChineseDictation,
   supportsOfflineDictation,
@@ -339,36 +342,71 @@ export function LocalDictation({
 }) {
   const [open, setOpen] = useState(false);
   const Speech = localSpeech();
-  if (!Speech && !supportsOfflineDictation()) return null;
+  const mic = !!Speech || supportsOfflineDictation();
+  const files = supportsAudioFiles();
+  const [mode, setMode] = useState<'mic' | 'file'>(mic ? 'mic' : 'file');
+  if (!mic && !files) return null;
+  const insert = (text: string) => {
+    onInsert(text);
+    setOpen(false);
+  };
+  const session =
+    open &&
+    (mode === 'file' ? (
+      <LocalAudioNotes onInsert={insert} />
+    ) : (
+      <DictationSession native={Speech} onInsert={insert} />
+    ));
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setMode(mic ? 'mic' : 'file');
+        setOpen(next);
+      }}
+    >
       <DialogTrigger asChild>
         <Button
           type="button"
           variant="ghost"
           size="icon"
           className="size-11 shrink-0 text-muted-foreground"
-          aria-label="本机听写"
-          title="本机听写"
+          aria-label={mic ? '本机听写' : '转写本地录音'}
+          title={
+            mic && files
+              ? '本机听写或导入录音'
+              : mic
+                ? '本机听写'
+                : '转写本地录音'
+          }
         >
-          <Mic />
+          {mic ? <Mic /> : <AudioLines />}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[85dvh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>本机听写</DialogTitle>
+          <DialogTitle>{mic ? '本机听写' : '转写本地录音'}</DialogTitle>
           <DialogDescription>
             语音由此设备识别。核对文字后可加入当前对话草稿。
           </DialogDescription>
         </DialogHeader>
-        {open && (
-          <DictationSession
-            native={Speech}
-            onInsert={(text) => {
-              onInsert(text);
-              setOpen(false);
-            }}
-          />
+        {mic && files ? (
+          <Tabs
+            value={mode}
+            onValueChange={(value) =>
+              setMode(value === 'file' ? 'file' : 'mic')
+            }
+          >
+            <TabsList aria-label="语音来源">
+              <TabsTrigger value="mic">麦克风</TabsTrigger>
+              <TabsTrigger value="file">导入录音</TabsTrigger>
+            </TabsList>
+            <TabsContent key={mode} value={mode}>
+              {session}
+            </TabsContent>
+          </Tabs>
+        ) : (
+          session
         )}
       </DialogContent>
     </Dialog>
