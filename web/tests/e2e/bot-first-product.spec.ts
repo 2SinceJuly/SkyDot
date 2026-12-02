@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { expect, test } from '@playwright/test';
+import { submitShare } from '../helpers/submit-share';
 
 for (const base of ['', '/mini']) {
   test(`Bot-first Chief and professional Bot use authorized real main conversations across desktop and iOS-style hash clients${base ? ' under /mini' : ''} (model simulated)`, async ({
@@ -292,9 +293,10 @@ for (const base of ['', '/mini']) {
           JSON.parse(manifest.data!).share_target.action,
           manifest.url,
         );
-        expect(action.href).toBe(origin + '/share');
-        action.searchParams.set('text', 'Subpath share review');
-        await computer.goto(action.href);
+        expect(action.href).toBe(origin + '/share-inbox/receive');
+        await submitShare(computer, action.href, {
+          text: 'Subpath share review',
+        });
         await expect(computer).toHaveURL(origin + '/share');
         await expect(computer.locator('#share-content')).toHaveValue(
           'Subpath share review',

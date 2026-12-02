@@ -1525,6 +1525,12 @@ async function handleAgentConversationMessage(
 
 // --- Static Files ---
 
+// A supported installed app intercepts this navigation in its local share
+// worker. If that worker is unavailable, discard the body and offer recovery.
+app.post('/share-inbox/receive', (c) =>
+  c.redirect('../share?imageError=unavailable', 303),
+);
+
 // @hono/node-server 的 serveStatic 不支持条件请求：带 If-None-Match /
 // If-Modified-Since 也永远返回 200 全量。中间反代若把响应降级为 no-cache
 // （曾在生产实测发生），每次打开就要重下整个前端。这里按文件 stat 生成弱
@@ -1618,6 +1624,7 @@ app.use(
         !p.match(/\.\w+$/) ||
         p === '/index.html' ||
         p === '/sw.js' ||
+        p === '/share-inbox/sw.js' ||
         p === '/registerSW.js' ||
         p === '/manifest.webmanifest'
       ) {
