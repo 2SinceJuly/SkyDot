@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
-type TaskView = 'current' | 'trash';
+type TaskView = 'current' | 'upcoming' | 'trash';
 type PendingTaskAction =
   | { kind: 'trash'; ids: [string] }
   | { kind: 'purge'; ids: string[] };
@@ -26,6 +26,24 @@ function taskTitle(task: ScheduledTask): string {
     (task.prompt || '').split('\n')[0].trim().slice(0, 80).trim() ||
     task.id.slice(0, 8)
   );
+}
+
+function groupByNextRun(enabledTasks: ScheduledTask[]) {
+  const scheduled = enabledTasks.flatMap((task) => {
+    const time = Date.parse(task.next_run ?? '');
+    return Number.isFinite(time) ? [{ time, task }] : [];
+  });
+  scheduled.sort((a, b) => a.time - b.time);
+
+  const localDay = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full' });
+  const days = new Map<string, ScheduledTask[]>();
+  for (const { time, task } of scheduled) {
+    const day = localDay.format(time);
+    const tasks = days.get(day);
+    if (tasks) tasks.push(task);
+    else days.set(day, [task]);
+  }
+  return Array.from(days, ([day, tasks]) => ({ key: day, title: day, tasks }));
 }
 
 export function TasksPage() {
@@ -46,7 +64,6 @@ export function TasksPage() {
   } = useTasksStore();
   const { user } = useAuthStore();
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [view, setView] = useState<TaskView>('current');
   const [query, setQuery] = useState('');
   const [pendingAction, setPendingAction] = useState<PendingTaskAction | null>(
     null,
@@ -56,14 +73,30 @@ export function TasksPage() {
     new Set(),
   );
   const isAdmin = user?.role === 'admin';
-  const [searchParams] = useSearchParams();
-  const attentionView = searchParams.get('view') === 'attention';
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectedView = searchParams.get('view');
+  const view =
+    selectedView === 'upcoming' || selectedView === 'trash'
+      ? selectedView
+      : 'current';
+  const attentionView = selectedView === 'attention';
+  const setView = (next: TaskView) => {
+    setSearchParams(
+      (previous) => {
+        const updated = new URLSearchParams(previous);
+        if (next === 'current') updated.delete('view');
+        else updated.set('view', next);
+        return updated;
+      },
+      { replace: true },
+    );
+  };
 
   useEffect(() => {
     loadTasks();
   }, [loadTasks]);
 
-  // Poll while any task is parsing/running so UI updates when done.
+  // Refresh quiet agendas too: a scheduled task may start and finish on the server.
   const hasParsing = tasks.some((task) => task.status === 'parsing');
   const liveRunStatuses = new Set([
     'queued',
@@ -92,10 +125,16 @@ export function TasksPage() {
       .map((task) => task.id),
   ]).size;
   useEffect(() => {
-    if (!hasParsing && !hasRunning && !hasNotificationWork) return;
-    const interval = setInterval(loadTasks, 3000);
+    const hasLiveWork = hasParsing || hasRunning || hasNotificationWork;
+    if (!hasLiveWork && view !== 'upcoming') return;
+    const interval = setInterval(
+      () => {
+        if (hasLiveWork || !document.hidden) loadTasks();
+      },
+      hasLiveWork ? 3000 : 60_000,
+    );
     return () => clearInterval(interval);
-  }, [hasParsing, hasRunning, hasNotificationWork, loadTasks]);
+  }, [view, hasParsing, hasRunning, hasNotificationWork, loadTasks]);
 
   const handleCreateTask = async (data: {
     prompt: string;
@@ -270,6 +309,15 @@ export function TasksPage() {
       ),
     },
   ];
+  const upcomingSections =
+    view === 'upcoming' ? groupByNextRun(enabledTasks) : [];
+  const sections =
+    view === 'upcoming'
+      ? upcomingSections.map((section) => ({
+          ...section,
+          tasks: section.tasks.filter(matchesQuery),
+        }))
+      : currentSections;
 
   const pendingTask =
     pendingAction?.ids.length === 1
@@ -278,13 +326,29 @@ export function TasksPage() {
   const pendingIsPurge = pendingAction?.kind === 'purge';
   const pendingCount = pendingAction?.ids.length ?? 0;
 
-  const renderCurrentTasks = () => {
-    if (filteredLiveTasks.length === 0) {
+  const renderLiveTasks = () => {
+    if (view === 'upcoming' && upcomingSections.length === 0) {
+      return (
+        <EmptyState
+          icon={Clock}
+          title="暂无即将执行的任务"
+          description="创建定时任务，或在当前任务中启用已有计划。"
+          action={
+            <Button variant="outline" onClick={() => setView('current')}>
+              查看当前任务
+            </Button>
+          }
+        />
+      );
+    }
+    if (!sections.some((section) => section.tasks.length > 0)) {
       if (normalizedQuery) {
         return (
           <EmptyState
             icon={Search}
-            title="没有匹配的当前任务"
+            title={
+              view === 'upcoming' ? '没有匹配的日程' : '没有匹配的当前任务'
+            }
             description="可以搜索任务名称、工作区名称或任务 ID。"
             action={
               <Button variant="outline" onClick={() => setQuery('')}>
@@ -322,7 +386,7 @@ export function TasksPage() {
 
     return (
       <div className="space-y-7">
-        {currentSections.map(
+        {sections.map(
           (section) =>
             section.tasks.length > 0 && (
               <section
@@ -345,6 +409,7 @@ export function TasksPage() {
                       task={task}
                       isRunning={runningTaskIds.has(task.id)}
                       isMutating={mutatingTaskIds.has(task.id)}
+                      showNextTime={view === 'upcoming'}
                       onPause={handlePause}
                       onResume={handleResume}
                       onDelete={handleDelete}
@@ -457,13 +522,17 @@ export function TasksPage() {
             onValueChange={(value) => setView(value as TaskView)}
             className="block"
           >
-            <TabsList aria-label="任务视图">
+            <TabsList
+              aria-label="任务视图"
+              className="group-data-horizontal/tabs:h-auto [&_[role=tab]]:min-h-11"
+            >
               <TabsTrigger value="current">
                 当前任务
                 <span className="text-xs text-muted-foreground">
                   {liveTasks.length}
                 </span>
               </TabsTrigger>
+              <TabsTrigger value="upcoming">即将执行</TabsTrigger>
               <TabsTrigger value="trash">
                 回收站
                 <span className="text-xs text-muted-foreground">
@@ -503,10 +572,10 @@ export function TasksPage() {
 
         {loading && tasks.length === 0 ? (
           <SkeletonCardList count={4} />
-        ) : view === 'current' ? (
-          renderCurrentTasks()
-        ) : (
+        ) : view === 'trash' ? (
           renderTrash()
+        ) : (
+          renderLiveTasks()
         )}
       </div>
 
