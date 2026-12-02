@@ -51,6 +51,7 @@ export interface BuiltinTaskInput {
   settings: unknown;
   initialState?: unknown;
   scheduleType: 'cron' | 'interval';
+  scheduleTimezone?: string | null;
   scheduleValue: string;
   nextRun: string | null;
   status?: 'active' | 'paused';
@@ -181,6 +182,7 @@ export function saveBuiltinTask(input: BuiltinTaskInput): BuiltinTask {
         throw new Error('Private task is unavailable');
       const definition = {
         schedule_type: input.scheduleType,
+        schedule_timezone: input.scheduleTimezone ?? null,
         schedule_value: input.scheduleValue,
         next_run: status === 'paused' ? null : input.nextRun,
         status,

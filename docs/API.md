@@ -30,6 +30,7 @@
 | `/api/channel-accounts`            | `src/routes/channel-accounts.ts`   | 多渠道账号                    |
 | `/api/config`                      | `src/routes/config.ts`             | Provider、系统与兼容渠道配置  |
 | `/api/tasks`                       | `src/routes/tasks.ts`              | 定时任务和运行                |
+| `/api/tasks/briefing/delivery`     | `src/routes/briefing-delivery.ts`  | 个人简报的定时私聊送达        |
 | `/api/goals`                       | `src/routes/goals.ts`              | Personal Goal 与关联任务控制  |
 | `/api/team-overview`               | `src/routes/team-overview.ts`      | 本人的团队、目标与待处理快照  |
 | `/api/github-goals`                | `src/routes/github-triggers.ts`    | 签名 GitHub 事件与例行任务    |
@@ -403,6 +404,8 @@ Legacy 渠道 facade 位于 `/api/config/user-im/*`，涵盖飞书、Telegram、
 ## 定时任务
 
 - `GET|POST /api/tasks`
+- `GET /api/tasks/briefing?tz=Asia%2FShanghai` 按所选时区返回当前用户的待处理事项、近期运行和今日安排。
+- `GET|PUT|DELETE /api/tasks/briefing/delivery` 管理当前用户的定时简报。读取返回可选私人 Dot 与当前计划。保存接受 `chatJid`、`frequency`（`daily` 或 `weekdays`）、`time`（24 小时制 `HH:mm`）、IANA `timeZone` 以及 `status`（`active` 或 `paused`）。删除取消计划。每个本地日期最多投递一次。
 - `GET /api/tasks/attention`：当前用户被阻断或等待确认的持久工作，不依赖 Personal Goals
 - `GET /api/tasks/briefing?tz=Asia%2FShanghai` 读取当前用户在设备时区的今日简报。返回 `asOf`、昨天起点 `since`、明天起点 `nextDay`，以及待处理工作 `attention`、每项任务最近的结束记录 `runs`、今日剩余安排 `upcoming`。三个同名可选页码参数均从 1 开始，各栏返回 `items`、`total`、`page`、`pages`。无效时区或页码返回 400。
 

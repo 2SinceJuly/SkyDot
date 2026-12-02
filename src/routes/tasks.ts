@@ -1,6 +1,7 @@
 // Task management routes
 
 import { Hono, type Context } from 'hono';
+import { briefingDeliveryRoutes } from './briefing-delivery.js';
 import * as crypto from 'node:crypto';
 import { sdkQuery } from '../sdk-query.js';
 import type { Variables } from '../web-context.js';
@@ -59,6 +60,7 @@ import {
 } from '../task-briefing.js';
 
 const tasksRoutes = new Hono<{ Variables: Variables }>();
+tasksRoutes.route('/briefing/delivery', briefingDeliveryRoutes);
 
 // Dedicated subscription routes own the lifecycle of private built-in jobs.
 function getTaskById(id: string) {

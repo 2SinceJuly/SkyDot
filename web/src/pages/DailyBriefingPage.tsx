@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import { BriefingDelivery } from '../components/tasks/BriefingDelivery';
 import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
 import { Button } from '@/components/ui/button';
@@ -142,6 +143,9 @@ export function DailyBriefingPage() {
 }
 
 function DailyBriefing() {
+  const [search] = useSearchParams();
+  const zone =
+    search.get('tz') || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [data, setData] = useState<Briefing | null>(null);
   const [failure, setFailure] = useState(false);
   const [busy, setBusy] = useState(true);
@@ -159,12 +163,11 @@ function DailyBriefing() {
     document.addEventListener('visibilitychange', onVisible);
     setFailure(false);
     setBusy(true);
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     void api
       .get<Briefing>(
         '/api/tasks/briefing?' +
           new URLSearchParams({
-            tz: timeZone,
+            tz: zone,
             attention: String(pages.attention),
             runs: String(pages.runs),
             upcoming: String(pages.upcoming),
@@ -193,7 +196,7 @@ function DailyBriefing() {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [revision, pages]);
+  }, [revision, pages, zone]);
 
   const day =
     data &&
@@ -236,6 +239,7 @@ function DailyBriefing() {
           </Button>
         }
       />
+      <BriefingDelivery />
       {busy && !data && (
         <p role="status" className="text-sm text-muted-foreground">
           正在读取简报…
