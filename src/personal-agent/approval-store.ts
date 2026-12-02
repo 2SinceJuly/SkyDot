@@ -107,6 +107,9 @@ export function createApprovalSchema(value: ApprovalDatabase) {
     WHEN NEW.goal_id IS NOT OLD.goal_id OR NEW.run_id IS NOT OLD.run_id OR NEW.task_id IS NOT OLD.task_id OR NEW.expires_at IS NOT OLD.expires_at
     BEGIN SELECT RAISE(ABORT,'Approval Goal scope is immutable'); END;`);
   createMcpApprovalSchema(value);
+  value.exec(`CREATE INDEX IF NOT EXISTS idx_completed_owner_artifacts
+    ON product_approvals(owner_user_id, completed_at DESC, id DESC)
+    WHERE state='completed'`);
   createMcpSessionSchema(value);
 }
 export function getProductApproval(

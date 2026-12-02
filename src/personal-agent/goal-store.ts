@@ -225,6 +225,43 @@ export function listPersonalGoals(ownerId: string): PersonalGoal[] {
   ).map(mapGoal);
 }
 
+export type GoalArtifactRow = {
+  id: string;
+  run_position: number;
+  session_id: string;
+  completed_at: string;
+  goal_id: string;
+  objective: string;
+  workspace_jid: string;
+};
+
+/** Use the original run, even when later team steps cite the same receipt. */
+export function listGoalArtifactReceipts(
+  ownerId: string,
+  before: [string, string] | undefined,
+  limit: number,
+): GoalArtifactRow[] {
+  return db()
+    .prepare(
+      `SELECT a.id, a.session_id, a.completed_at, g.id AS goal_id, e.key + 1 AS run_position,
+              substr(g.objective, 1, 300) AS objective, g.workspace_jid
+       FROM product_approvals a
+       LEFT JOIN bot_handoff_session_origins h ON h.session_id = a.session_id
+       LEFT JOIN personal_goal_team_steps s ON s.handoff_id = h.handoff_id
+       JOIN goal_execution_contexts x ON x.run_id = coalesce(a.run_id, s.run_id)
+       JOIN personal_goals g ON g.id = x.goal_id AND g.owner_user_id = a.owner_user_id
+       JOIN registered_groups w ON w.jid = g.workspace_jid AND w.created_by = g.owner_user_id
+       JOIN json_each(x.evidence) e ON e.value ->> 'artifact_id' = a.id
+                                   AND e.value ->> 'content_digest' = a.content_digest
+       WHERE a.owner_user_id = ? AND a.state = 'completed' AND a.completed_at IS NOT NULL
+         AND x.owner_user_id = a.owner_user_id
+         AND ((a.goal_id = g.id AND a.session_id = x.session_id) OR s.goal_id = g.id)
+         ${before ? 'AND (a.completed_at,a.id) < (?,?)' : ''}
+       ORDER BY a.completed_at DESC, a.id DESC LIMIT ?`,
+    )
+    .all(ownerId, ...(before ?? []), limit) as GoalArtifactRow[];
+}
+
 function requireGoal(
   ownerId: string,
   id: string,
