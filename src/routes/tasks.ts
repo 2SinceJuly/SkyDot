@@ -1,3 +1,9 @@
+import {
+  actionLines,
+  actionTaskId,
+  readActionMessage,
+  resolveActionLine,
+} from '../chat-action-items.js';
 // Task management routes
 
 import { Hono, type Context } from 'hono';
@@ -15,6 +21,8 @@ import {
 import { logger } from '../logger.js';
 import {
   getAllTasks,
+  createChatActionTask,
+  getChatActionSource,
   getDeletedTasks,
   getTaskById as lookupTask,
   createTask,
@@ -33,7 +41,7 @@ import {
 import { getMergedTaskRunHistory } from '../task-run-history.js';
 import type { AuthUser, ScheduledTask } from '../types.js';
 import { TIMEZONE } from '../config.js';
-import { taskTimezone } from '../task-timezone.js';
+import { onceScheduleInstant, taskTimezone } from '../task-timezone.js';
 import {
   isHostExecutionGroup,
   hasHostExecutionPermission,
@@ -131,6 +139,40 @@ function revisionConflict(c: Context, task: ScheduledTask) {
 }
 
 // --- Routes ---
+
+tasksRoutes.get('/action-items', authMiddleware, (c) => {
+  c.header('Cache-Control', 'private, no-store');
+  const user = c.get('user');
+  const { chatJid, messageId } = c.req.query();
+  if (!chatJid || !messageId || chatJid.length > 512 || messageId.length > 512)
+    return c.json({ error: '无效的来源消息。' }, 400);
+  const origin = readActionMessage(user, chatJid, messageId);
+  const home = getUserHomeGroup(user.id);
+  if (!origin || !home) return c.json({ error: '无法读取这条会话正文。' }, 404);
+  return c.json({
+    ...actionLines(origin.text),
+    author: origin.author,
+    workspace: origin.workspace,
+    timestamp: origin.timestamp,
+    destination: home.name,
+  });
+});
+
+tasksRoutes.get('/:id/message-source', authMiddleware, (c) => {
+  c.header('Cache-Control', 'private, no-store');
+  const user = c.get('user');
+  const task = getTaskById(c.req.param('id'));
+  const source =
+    task &&
+    !task.deleted_at &&
+    task.created_by === user.id &&
+    canViewTask(task, user)
+      ? getChatActionSource(task.id, user.id)
+      : undefined;
+  const origin = source && resolveActionLine(user, source);
+  if (!origin) return c.json({ error: '原文已更改、删除或当前不可见。' }, 404);
+  return c.json(origin);
+});
 
 tasksRoutes.get('/attention', authMiddleware, (c) => {
   const authUser = c.get('user') as AuthUser;
@@ -333,18 +375,34 @@ tasksRoutes.post('/', authMiddleware, async (c) => {
     return c.json({ error: SCRIPT_TASK_HOST_REQUIRED_ERROR }, 400);
   }
 
-  const taskId = crypto.randomUUID();
+  const source = validation.data.action_source;
+  if (source && (prompt?.trim().length ?? 0) > 1200)
+    return c.json({ error: '行动项内容最多 1200 个字符。' }, 400);
+  if (
+    source &&
+    (schedule_type !== 'once' ||
+      execType !== 'agent' ||
+      validation.data.context_mode === 'group' ||
+      (notify_channels?.length ?? 0) > 0 ||
+      getUserHomeGroup(authUser.id)?.jid !== chatJid ||
+      group.created_by !== authUser.id)
+  )
+    return c.json(
+      { error: '行动项只可保存为个人主工作区的一次性独立任务。' },
+      400,
+    );
+  const taskId = source
+    ? actionTaskId(authUser.id, source)
+    : crypto.randomUUID();
   const now = new Date().toISOString();
 
   let nextRun: string;
   let timezone: string | null;
   try {
     timezone = taskTimezone(validation.data.schedule_timezone);
-    nextRun = computeNextRunForSchedule(
-      schedule_type,
-      schedule_value,
-      timezone,
-    );
+    nextRun = source
+      ? onceScheduleInstant(schedule_value, timezone)
+      : computeNextRunForSchedule(schedule_type, schedule_value, timezone);
   } catch (err) {
     return c.json(
       {
@@ -354,7 +412,7 @@ tasksRoutes.post('/', authMiddleware, async (c) => {
     );
   }
 
-  createTask({
+  const definition = {
     id: taskId,
     group_folder: groupFolder,
     chat_jid: chatJid,
@@ -367,11 +425,33 @@ tasksRoutes.post('/', authMiddleware, async (c) => {
     execution_mode: taskExecutionMode,
     script_command: script_command ?? null,
     next_run: nextRun,
-    status: 'active',
+    status: 'active' as const,
     created_at: now,
     created_by: authUser.id,
-    notify_channels: notify_channels ?? null,
-  });
+    notify_channels: source ? [] : (notify_channels ?? null),
+  };
+  if (source) {
+    const result = createChatActionTask(
+      definition,
+      source,
+      (existing) =>
+        (!existing || canViewTask(existing, authUser)) &&
+        !!resolveActionLine(authUser, source),
+    );
+    if (result === 'past')
+      return c.json({ error: '请选择将来的执行时间。' }, 400);
+    if (result === 'unavailable')
+      return c.json({ error: '原文已更改或不可见，请重新核对。' }, 409);
+    if (result === 'deleted')
+      return c.json(
+        { error: '这条行动项已在回收站中，可以从任务页恢复。' },
+        409,
+      );
+    if (result === 'existing')
+      return c.json({ success: true, taskId, existing: true });
+  } else {
+    createTask(definition);
+  }
   notifyTaskSchedulerChanged();
 
   return c.json({ success: true, taskId });

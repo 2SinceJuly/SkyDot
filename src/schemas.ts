@@ -133,8 +133,18 @@ const MIN_INTERVAL_MS = 60 * 1000;
 // JS Date 安全上限（约 8.64e15ms after 1970）。once 任务给 100 年余量足够。
 const MAX_ONCE_TIMESTAMP_MS = 100 * 365 * 24 * 60 * 60 * 1000;
 
+export const ChatActionSourceSchema = z
+  .object({
+    chatJid: z.string().min(1).max(512),
+    messageId: z.string().min(1).max(512),
+    line: z.number().int().min(1).max(500),
+    hash: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .strict();
+
 export const TaskCreateSchema = z
   .object({
+    action_source: ChatActionSourceSchema.optional(),
     group_folder: z.string().min(1).optional(),
     chat_jid: z.string().min(1).optional(),
     // See MAX_TASK_PROMPT_LENGTH: the same bound applies on every writer.

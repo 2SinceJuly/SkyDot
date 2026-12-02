@@ -1,3 +1,4 @@
+import { TaskMessageSource } from './TaskMessageSource';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, Eye, Pencil, RefreshCw, X } from 'lucide-react';
@@ -511,6 +512,10 @@ export function TaskDetail({ task }: TaskDetailProps) {
           )
         )}
       </div>
+
+      {task.id.startsWith('chat-action-') && (
+        <TaskMessageSource key={task.id} taskId={task.id} />
+      )}
 
       {/* Schedule Details */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
