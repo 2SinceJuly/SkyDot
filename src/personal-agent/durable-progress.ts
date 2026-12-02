@@ -6,6 +6,7 @@ export type DurableLiveHint = {
   retrying: boolean;
   tools: { name: string; status: string }[];
   queueLength: number;
+  queueDigest?: string;
 };
 
 export type DurableProgress = {
@@ -16,6 +17,7 @@ export type DurableProgress = {
   toolStatus: string | null;
   retrying: boolean;
   pendingApprovals: number;
+  queueDigest?: string;
   /** Latest terminal failure; null once a newer input is admitted. */
   failure?: import('./durable-failure.js').DurableFailure | null;
 };
@@ -48,6 +50,7 @@ export function durableProgressFromLive(
     toolStatus: current?.status ?? null,
     retrying: live.retrying,
     pendingApprovals,
+    ...(live.queueDigest ? { queueDigest: live.queueDigest } : {}),
     failure,
   };
 }

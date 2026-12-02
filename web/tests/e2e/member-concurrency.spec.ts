@@ -81,9 +81,7 @@ test('mobile creates three Dots in one Group and explicitly enables bounded coop
     await panel.getByRole('button', { name: '新建群聊', exact: true }).click();
     const form = panel.getByRole('form', { name: '新建群聊', exact: true });
     await form.getByLabel('群聊名称', { exact: true }).fill('三位搭子一起协作');
-    await form
-      .getByRole('checkbox', { name: 'SkyDot', exact: true })
-      .uncheck();
+    await form.getByRole('checkbox', { name: 'SkyDot', exact: true }).uncheck();
     for (const p of people)
       await form.getByRole('checkbox', { name: p.name, exact: true }).check();
     await form.getByRole('button', { name: '创建群聊', exact: true }).click();
@@ -112,6 +110,19 @@ test('mobile creates three Dots in one Group and explicitly enables bounded coop
     await settings
       .getByRole('checkbox', { name: '边工作边互相提问', exact: true })
       .check();
+    const perDotLimit = settings.getByLabel('每个 Dot 最多发言', {
+      exact: true,
+    });
+    await expect(perDotLimit).toHaveValue('3');
+    await perDotLimit.selectOption('1');
+    const cooperation = settings.getByRole('checkbox', {
+      name: '边工作边互相提问',
+      exact: true,
+    });
+    await cooperation.uncheck();
+    await cooperation.check();
+    await expect(perDotLimit).toHaveValue('1');
+    await perDotLimit.selectOption('3');
     await settings
       .getByLabel('先响应的 Dot', { exact: true })
       .selectOption(people[0].id);
