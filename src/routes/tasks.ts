@@ -32,6 +32,7 @@ import {
 import { getMergedTaskRunHistory } from '../task-run-history.js';
 import type { AuthUser, ScheduledTask } from '../types.js';
 import { TIMEZONE } from '../config.js';
+import { taskTimezone } from '../task-timezone.js';
 import {
   isHostExecutionGroup,
   hasHostExecutionPermission,
@@ -292,8 +293,14 @@ tasksRoutes.post('/', authMiddleware, async (c) => {
   const now = new Date().toISOString();
 
   let nextRun: string;
+  let timezone: string | null;
   try {
-    nextRun = computeNextRunForSchedule(schedule_type, schedule_value);
+    timezone = taskTimezone(validation.data.schedule_timezone);
+    nextRun = computeNextRunForSchedule(
+      schedule_type,
+      schedule_value,
+      timezone,
+    );
   } catch (err) {
     return c.json(
       {
@@ -310,6 +317,7 @@ tasksRoutes.post('/', authMiddleware, async (c) => {
     prompt: prompt || '',
     schedule_type,
     schedule_value,
+    schedule_timezone: timezone,
     context_mode: validation.data.context_mode || 'isolated',
     execution_type: execType,
     execution_mode: taskExecutionMode,
@@ -475,6 +483,7 @@ tasksRoutes.patch('/:id', authMiddleware, async (c) => {
       'prompt',
       'schedule_type',
       'schedule_value',
+      'schedule_timezone',
       'context_mode',
       'execution_type',
       'execution_mode',
@@ -590,7 +599,8 @@ tasksRoutes.patch('/:id', authMiddleware, async (c) => {
   // returns 400, telling the owner to fix schedule_value before resuming.
   const scheduleChanged =
     patchData.schedule_type !== undefined ||
-    patchData.schedule_value !== undefined;
+    patchData.schedule_value !== undefined ||
+    patchData.schedule_timezone !== undefined;
   // Rebuild a missing cursor when resuming. This includes future one-shot tasks
   // restored from soft deletion; restore deliberately clears next_run and leaves
   // the definition paused until the user explicitly enables it.
@@ -631,9 +641,22 @@ tasksRoutes.patch('/:id', authMiddleware, async (c) => {
       ) {
         throw new Error('Interval exceeds maximum (1 year)');
       }
+      const timezone = taskTimezone(
+        patchData.schedule_timezone !== undefined
+          ? patchData.schedule_timezone
+          : schedType === 'interval'
+            ? null
+            : existing.schedule_timezone,
+      );
+      if (scheduleChanged) patchData.schedule_timezone = timezone;
       patchData.next_run = enablingOnce
-        ? computeNextRunForTaskResume(schedType, schedValue)
-        : computeNextRunForSchedule(schedType, schedValue);
+        ? computeNextRunForTaskResume(
+            schedType,
+            schedValue,
+            undefined,
+            timezone,
+          )
+        : computeNextRunForSchedule(schedType, schedValue, timezone);
     } catch (err) {
       return c.json(
         {
@@ -980,11 +1003,12 @@ function buildParsePrompt(description: string): string {
   - cron 类型: cron 表达式（推荐 5 段：分 时 日 月 周，也支持 6 段含秒）
   - interval 类型: 毫秒数字符串（如 "3600000" 表示 1 小时）
   - once 类型: ISO 8601 日期时间字符串
+- "schedule_timezone": 用户为 cron 或 once 指定的 IANA 地区时区（例如 America/New_York），没有指定时省略。interval 无需时区。
 - "context_mode": "group" | "isolated" — 上下文模式（默认推荐 "isolated"，表示工作区内独立任务会话，不影响主会话）
 - "summary": string — 用一句话解释你的理解（中文）
 
 注意：
-- cron 表达式中的时间为北京时间（UTC+8）
+- cron 中的钟点按用户指定地区的当地时间原样填写，没有指定时按当前时区。一次性当地时间保留日期和钟点；只有用户给出 UTC 或明确偏移时才加对应后缀。
 - 推荐使用 5 段格式：分 时 日 月 星期
 - 支持特殊字符：*/n（步长）、a-b（范围）、a,b,c（列表）、L（最后）、W（工作日）、#（第N个）
 - 支持预定义表达式：@daily, @hourly, @weekly, @monthly, @yearly
@@ -1007,6 +1031,7 @@ function parseAiResult(
   prompt: string;
   schedule_type: string;
   schedule_value: string;
+  schedule_timezone?: string | null;
   summary: string;
 } | null {
   try {
@@ -1021,6 +1046,7 @@ function parseAiResult(
           : description,
       schedule_type: parsed.schedule_type || 'cron',
       schedule_value: parsed.schedule_value || '',
+      schedule_timezone: parsed.schedule_timezone,
       summary: parsed.summary || '',
     };
   } catch {
@@ -1200,19 +1226,27 @@ tasksRoutes.post('/ai', authMiddleware, async (c) => {
       // Compute next_run using the same validation as REST/MCP. This rejects
       // sub-minute cron schedules before the task can become active.
       let nextRun: string | null = null;
+      let timezone: string | null;
       try {
         if (!['cron', 'interval', 'once'].includes(parsed.schedule_type)) {
           throw new Error('Invalid schedule type');
         }
+        timezone = taskTimezone(parsed.schedule_timezone);
         nextRun = computeNextRunForSchedule(
           parsed.schedule_type as 'cron' | 'interval' | 'once',
           parsed.schedule_value,
+          timezone,
         );
-      } catch {
+      } catch (err) {
         // Invalid schedule, keep paused
         updateParsedTask({
           status: 'paused',
-          prompt: parsed.prompt,
+          prompt: description,
+          schedule_value: '',
+          last_result:
+            err instanceof Error
+              ? err.message
+              : '调度设置无效，请编辑任务后重新启用。',
         });
         logger.warn(
           { taskId, scheduleValue: parsed.schedule_value },
@@ -1226,6 +1260,7 @@ tasksRoutes.post('/ai', authMiddleware, async (c) => {
           prompt: parsed.prompt,
           schedule_type: parsed.schedule_type as 'cron' | 'interval' | 'once',
           schedule_value: parsed.schedule_value,
+          schedule_timezone: timezone,
           next_run: nextRun,
           status: 'active',
         })
@@ -1280,6 +1315,19 @@ tasksRoutes.post('/parse', authMiddleware, async (c) => {
       return c.json({ error: 'AI 返回格式异常，请重试或切换到手动模式' }, 502);
     }
 
+    try {
+      parsed.schedule_timezone = taskTimezone(parsed.schedule_timezone);
+      computeNextRunForSchedule(
+        parsed.schedule_type as 'cron' | 'interval' | 'once',
+        parsed.schedule_value,
+        parsed.schedule_timezone,
+      );
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : '调度设置无效' },
+        400,
+      );
+    }
     return c.json({ success: true, parsed });
   } catch (err) {
     logger.warn({ err }, 'task-parse: failed to parse AI response');

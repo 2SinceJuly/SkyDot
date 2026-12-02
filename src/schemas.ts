@@ -73,6 +73,7 @@ export const TaskPatchSchema = z.object({
   prompt: z.string().max(MAX_TASK_PROMPT_LENGTH).optional(),
   schedule_type: z.enum(['cron', 'interval', 'once']).optional(),
   schedule_value: z.string().optional(),
+  schedule_timezone: z.string().min(1).max(96).nullable().optional(),
   context_mode: z.enum(['group', 'isolated']).optional(),
   execution_type: z.enum(['agent', 'script']).optional(),
   execution_mode: z.enum(['host', 'container']).optional(),
@@ -140,6 +141,7 @@ export const TaskCreateSchema = z
     prompt: z.string().max(MAX_TASK_PROMPT_LENGTH).optional().default(''),
     schedule_type: z.enum(['cron', 'interval', 'once']),
     schedule_value: z.string().min(1),
+    schedule_timezone: z.string().min(1).max(96).nullable().optional(),
     context_mode: z.enum(['group', 'isolated']).optional(),
     execution_type: z.enum(['agent', 'script']).optional(),
     execution_mode: z.enum(['host', 'container']).optional(),
@@ -606,32 +608,29 @@ export const WorkspaceMemoryVersionsQuerySchema = z
   })
   .strict();
 
-export const SkyDotOwnerProfileMutationSchema = z.discriminatedUnion(
-  'action',
-  [
-    z
-      .object({
-        action: z.literal('set'),
-        preferredAddress: z.string().trim().min(1).max(200),
-        expectedRevision: z.number().int().min(0).optional(),
-        idempotencyKey: z.string().trim().min(1).max(128).optional(),
-      })
-      .strict(),
-    z
-      .object({
-        action: z.literal('clear'),
-        expectedRevision: z.number().int().positive(),
-        idempotencyKey: z.string().trim().min(1).max(128).optional(),
-      })
-      .strict(),
-    z
-      .object({
-        action: z.literal('skip'),
-        expectedOnboardingRevision: z.number().int().min(0).optional(),
-      })
-      .strict(),
-  ],
-);
+export const SkyDotOwnerProfileMutationSchema = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('set'),
+      preferredAddress: z.string().trim().min(1).max(200),
+      expectedRevision: z.number().int().min(0).optional(),
+      idempotencyKey: z.string().trim().min(1).max(128).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('clear'),
+      expectedRevision: z.number().int().positive(),
+      idempotencyKey: z.string().trim().min(1).max(128).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('skip'),
+      expectedOnboardingRevision: z.number().int().min(0).optional(),
+    })
+    .strict(),
+]);
 
 export const ClaudeConfigSchema = z.object({
   anthropicBaseUrl: z.string(),

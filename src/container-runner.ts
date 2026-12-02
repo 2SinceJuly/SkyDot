@@ -2229,6 +2229,7 @@ export function writeTasksSnapshot(
     prompt: string;
     schedule_type: string;
     schedule_value: string;
+    schedule_timezone?: string | null;
     status: string;
     next_run: string | null;
   }>,

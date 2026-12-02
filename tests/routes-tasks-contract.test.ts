@@ -284,6 +284,146 @@ describe('tasks route ownership and cleanup contract', () => {
     }
   });
 
+  test('tracks weekday cron across both New York transitions independently from Tokyo', async () => {
+    const { computeNextRunForSchedule } =
+      await import('../src/task-scheduler.js');
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      for (const [anchor, ny, tokyo] of [
+        [
+          '2028-03-10T14:01:00Z',
+          '2028-03-13T13:00:00.000Z',
+          '2028-03-13T00:00:00.000Z',
+        ],
+        [
+          '2028-11-03T13:01:00Z',
+          '2028-11-06T14:00:00.000Z',
+          '2028-11-06T00:00:00.000Z',
+        ],
+      ] as const) {
+        clock.mockReturnValue(Date.parse(anchor));
+        expect(
+          computeNextRunForSchedule('cron', '0 9 * * 1-5', 'America/New_York'),
+        ).toBe(ny);
+        expect(
+          computeNextRunForSchedule('cron', '0 9 * * 1-5', 'Asia/Tokyo'),
+        ).toBe(tokyo);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test('keeps the regional clock from natural language and leaves an invalid one paused with a reason', async () => {
+    asUser(OWNER_ID);
+    const year = new Date().getUTCFullYear() + 2;
+    const request = async (timezone: string) => {
+      sdkQueryMock.mockResolvedValueOnce(
+        JSON.stringify({
+          prompt: '核对会议',
+          schedule_type: 'once',
+          schedule_value: year + '-01-10T09:00:00',
+          schedule_timezone: timezone,
+        }),
+      );
+      const response = await tasksRoutes.request('/ai', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          description: '按指定地区安排上午九点的会议',
+          chat_jid: GROUP_JID,
+        }),
+      });
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { taskId: string }).taskId;
+    };
+    const good = await request('America/New_York');
+    await vi.waitFor(() =>
+      expect(db.getTaskById(good)).toMatchObject({
+        status: 'active',
+        next_run: year + '-01-10T14:00:00.000Z',
+        schedule_timezone: 'America/New_York',
+      }),
+    );
+    const bad = await request('Unknown/Here');
+    await vi.waitFor(() =>
+      expect(db.getTaskById(bad)).toMatchObject({
+        status: 'paused',
+        next_run: null,
+        last_result: expect.stringContaining('IANA'),
+      }),
+    );
+    expect((await patchTask(bad, { status: 'active' })).status).toBe(400);
+  });
+
+  test('creates independent regional schedules, recomputes an authorized edit, and restores a missing cursor', async () => {
+    asUser(OWNER_ID);
+    const year = new Date().getUTCFullYear() + 2;
+    const value = year + '-01-10T09:00';
+    const post = (timezone: string) =>
+      tasksRoutes.request('/', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          group_folder: GROUP_FOLDER,
+          chat_jid: GROUP_JID,
+          prompt: 'regional morning',
+          schedule_type: 'once',
+          schedule_value: value,
+          schedule_timezone: timezone,
+        }),
+      });
+    const saved = await post('US/Eastern');
+    expect(saved.status).toBe(200);
+    const { taskId } = (await saved.json()) as { taskId: string };
+    expect(db.getTaskById(taskId)).toMatchObject({
+      schedule_timezone: 'America/New_York',
+      next_run: year + '-01-10T14:00:00.000Z',
+      revision: 1,
+    });
+    expect(
+      (await patchTask(taskId, { schedule_timezone: 'Unknown/Here' })).status,
+    ).toBe(400);
+    expect(db.getTaskById(taskId)?.revision).toBe(1);
+    expect(
+      (await patchTask(taskId, { schedule_timezone: 'Asia/Tokyo' })).status,
+    ).toBe(200);
+    expect(db.getTaskById(taskId)).toMatchObject({
+      schedule_timezone: 'Asia/Tokyo',
+      next_run: year + '-01-10T00:00:00.000Z',
+    });
+    expect(
+      (
+        await patchTask(taskId, {
+          expected_revision: 1,
+          schedule_timezone: 'UTC',
+        })
+      ).status,
+    ).toBe(409);
+    db.updateTask(taskId, { status: 'paused', next_run: null });
+    expect((await patchTask(taskId, { status: 'active' })).status).toBe(200);
+    expect(db.getTaskById(taskId)?.next_run).toBe(
+      year + '-01-10T00:00:00.000Z',
+    );
+    asUser('someone-else');
+    expect(
+      (await patchTask(taskId, { schedule_timezone: 'Europe/London' })).status,
+    ).not.toBe(200);
+    asUser(OWNER_ID);
+    expect(
+      (
+        await patchTask(taskId, {
+          schedule_type: 'interval',
+          schedule_value: '600000',
+        })
+      ).status,
+    ).toBe(200);
+    expect(db.getTaskById(taskId)?.schedule_timezone).toBeNull();
+    expect(
+      (await patchTask(taskId, { schedule_timezone: 'Asia/Tokyo' })).status,
+    ).toBe(400);
+  });
+
   test('create and patch reject cron schedules faster than once per minute', async () => {
     asUser(OWNER_ID);
     for (const scheduleValue of ['* * * * * *', '0,30 0 * * * *']) {

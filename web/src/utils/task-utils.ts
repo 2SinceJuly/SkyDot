@@ -18,6 +18,36 @@ export const CHANNEL_OPTIONS = [
   { key: 'whatsapp', label: 'WhatsApp' },
 ] as const;
 
+/** Keep the UTC offset separate from the next clock digits in compact Chinese layouts. */
+export function formatTaskClock(instant: string, timeZone: string): string {
+  const date = new Date(instant);
+  if (!Number.isFinite(date.getTime())) return instant;
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = new Intl.DateTimeFormat('zh-CN', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+      timeZoneName: 'shortOffset',
+    }).formatToParts(date);
+  } catch {
+    // The server and browser may have different IANA databases.
+    return date.toISOString();
+  }
+  const clock = parts
+    .filter((part) => part.type !== 'timeZoneName')
+    .map((part) => part.value)
+    .join('')
+    .trim();
+  const offset = parts.find((part) => part.type === 'timeZoneName')?.value;
+  return offset ? clock + ' (' + offset + ')' : clock;
+}
+
 /** Format interval milliseconds to human-readable string (e.g. "5 分钟"). */
 export function formatInterval(ms: string | number): string {
   const n = typeof ms === 'string' ? parseInt(ms, 10) : ms;

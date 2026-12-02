@@ -512,6 +512,7 @@ export interface ScheduledTask {
   prompt: string;
   schedule_type: 'cron' | 'interval' | 'once';
   schedule_value: string;
+  schedule_timezone?: string | null;
   context_mode: 'group' | 'isolated';
   execution_type: 'agent' | 'script';
   script_command: string | null;
@@ -581,6 +582,7 @@ export interface TaskRunNotificationReceipt {
  * must never silently switch to a newer task definition.
  */
 export interface TaskRunDefinitionSnapshot {
+  schedule_timezone?: string;
   prompt: string;
   group_folder: string;
   chat_jid: string;

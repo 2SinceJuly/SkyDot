@@ -19,6 +19,7 @@ import {
   formatContextMode,
   formatInterval,
   formatTaskStatus,
+  formatTaskClock,
 } from '../../utils/task-utils';
 
 interface TaskCardProps {
@@ -196,6 +197,11 @@ export function TaskCard({
                 {task.schedule_type === 'interval' &&
                   `每 ${formatInterval(task.schedule_value)}`}
                 {task.schedule_type === 'once' && '单次执行'}
+                {task.schedule_timezone && (
+                  <span className="ml-1 break-words">
+                    {task.schedule_timezone}
+                  </span>
+                )}
               </span>
             </div>
 
@@ -220,7 +226,10 @@ export function TaskCard({
               )}
               {task.next_run && !task.deleted_at && !showNextTime && (
                 <span className="ml-2 text-xs text-muted-foreground">
-                  下次：{new Date(task.next_run).toLocaleString('zh-CN')}
+                  下次：
+                  {task.schedule_timezone
+                    ? formatTaskClock(task.next_run, task.schedule_timezone)
+                    : new Date(task.next_run).toLocaleString('zh-CN')}
                 </span>
               )}
               {['failed', 'partial_failed'].includes(

@@ -12,6 +12,7 @@ export type TaskExecutionDefinition = Pick<
   | 'prompt'
   | 'schedule_type'
   | 'schedule_value'
+  | 'schedule_timezone'
   | 'context_mode'
   | 'execution_type'
   | 'execution_mode'
@@ -34,6 +35,10 @@ export function buildTaskExecutionFingerprint(
     prompt: task.prompt,
     scheduleType: task.schedule_type,
     scheduleValue: task.schedule_value,
+    // Preserve byte-for-byte fingerprints of legacy definitions and pending runs.
+    ...(task.schedule_timezone
+      ? { scheduleTimezone: task.schedule_timezone }
+      : {}),
     contextMode: task.context_mode,
     executionType: task.execution_type,
     executionMode: task.execution_mode ?? null,

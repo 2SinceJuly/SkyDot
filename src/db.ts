@@ -148,7 +148,7 @@ let db: InstanceType<typeof Database>;
  * restating the number. Hardcoding it meant every schema bump edited a dozen
  * unrelated test files, which is churn that hides real assertion changes.
  */
-export const CURRENT_SCHEMA_VERSION = 108;
+export const CURRENT_SCHEMA_VERSION = 109;
 
 export function isDatabaseInitialized(): boolean {
   return Boolean(db?.open);
@@ -623,6 +623,7 @@ export function initDatabase(): void {
       prompt TEXT NOT NULL,
       schedule_type TEXT NOT NULL,
       schedule_value TEXT NOT NULL,
+      schedule_timezone TEXT,
       context_mode TEXT DEFAULT 'isolated',
       execution_type TEXT DEFAULT 'agent',
       script_command TEXT,
@@ -1314,6 +1315,7 @@ export function initDatabase(): void {
     'INTEGER NOT NULL DEFAULT 0',
   );
   ensureColumn('scheduled_tasks', 'created_by', 'TEXT');
+  ensureColumn('scheduled_tasks', 'schedule_timezone', 'TEXT');
   ensureColumn('scheduled_tasks', 'execution_type', "TEXT DEFAULT 'agent'");
   ensureColumn('scheduled_tasks', 'script_command', 'TEXT');
   ensureColumn('scheduled_tasks', 'notify_channels', 'TEXT');
@@ -1553,6 +1555,7 @@ export function initDatabase(): void {
     'prompt',
     'schedule_type',
     'schedule_value',
+    'schedule_timezone',
     'context_mode',
     'next_run',
     'last_run',
@@ -4432,8 +4435,8 @@ export function createTask(task: CreateTaskInput): void {
   const updatedAt = task.updated_at ?? task.created_at;
   db.prepare(
     `
-    INSERT INTO scheduled_tasks (id, group_folder, chat_jid, prompt, schedule_type, schedule_value, context_mode, execution_type, script_command, execution_mode, next_run, status, created_at, created_by, notify_channels, revision, updated_at, deleted_at, delivery_route_jid)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO scheduled_tasks (id, group_folder, chat_jid, prompt, schedule_type, schedule_value, context_mode, execution_type, script_command, execution_mode, next_run, status, created_at, created_by, notify_channels, revision, updated_at, deleted_at, delivery_route_jid, schedule_timezone)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `,
   ).run(
     task.id,
@@ -4459,6 +4462,7 @@ export function createTask(task: CreateTaskInput): void {
     // Fall back to chat_jid so a caller that has no concrete route still records
     // an explicit binding rather than leaving execution to re-derive one.
     task.delivery_route_jid ?? task.chat_jid,
+    task.schedule_timezone ?? null,
   );
 }
 
@@ -4646,11 +4650,13 @@ export function updateTask(
       | 'prompt'
       | 'schedule_type'
       | 'schedule_value'
+      | 'schedule_timezone'
       | 'context_mode'
       | 'execution_type'
       | 'execution_mode'
       | 'script_command'
       | 'next_run'
+      | 'last_result'
       | 'status'
       | 'notify_channels'
       | 'chat_jid'
@@ -4674,6 +4680,10 @@ export function updateTask(
     fields.push('schedule_value = ?');
     values.push(updates.schedule_value);
   }
+  if (updates.schedule_timezone !== undefined) {
+    fields.push('schedule_timezone = ?');
+    values.push(updates.schedule_timezone);
+  }
   if (updates.context_mode !== undefined) {
     fields.push('context_mode = ?');
     values.push(updates.context_mode);
@@ -4696,6 +4706,10 @@ export function updateTask(
             'scheduled_tasks.script_command',
           ),
     );
+  }
+  if (updates.last_result !== undefined) {
+    fields.push('last_result = ?');
+    values.push(updates.last_result);
   }
   if (updates.next_run !== undefined) {
     fields.push('next_run = ?');
@@ -4777,10 +4791,14 @@ export function updateTaskWithRevision(
   };
   if (updates.prompt !== undefined)
     pushText('prompt', toUtf8String(updates.prompt, 'scheduled_tasks.prompt'));
+  if (updates.last_result !== undefined)
+    pushText('last_result', updates.last_result);
   if (updates.schedule_type !== undefined)
     pushText('schedule_type', updates.schedule_type);
   if (updates.schedule_value !== undefined)
     pushText('schedule_value', updates.schedule_value);
+  if (updates.schedule_timezone !== undefined)
+    pushText('schedule_timezone', updates.schedule_timezone);
   if (updates.context_mode !== undefined)
     pushText('context_mode', updates.context_mode);
   if (updates.execution_type !== undefined)
@@ -5165,6 +5183,9 @@ function taskDefinitionSnapshot(
   task: ScheduledTask,
 ): TaskRunDefinitionSnapshot {
   return {
+    ...(task.schedule_timezone
+      ? { schedule_timezone: task.schedule_timezone }
+      : {}),
     prompt: task.prompt,
     group_folder: task.group_folder,
     chat_jid: task.chat_jid,
