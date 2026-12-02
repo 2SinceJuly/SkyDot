@@ -58,6 +58,7 @@ test('formal Cloud Group phone approval keeps original receipts across desktop d
     await computer
       .getByRole('button', { name: '群聊设置', exact: true })
       .click();
+    await computer.getByText('文件与工具（高级）', { exact: true }).click();
     await computer.getByText('授权 Bot 执行', { exact: true }).click();
     await computer
       .getByLabel('执行授权 Bot', { exact: true })

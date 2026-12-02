@@ -1,6 +1,13 @@
+import {
+  actionLines,
+  actionTaskId,
+  readActionMessage,
+  resolveActionLine,
+} from '../chat-action-items.js';
 // Task management routes
 
 import { Hono, type Context } from 'hono';
+import { briefingDeliveryRoutes } from './briefing-delivery.js';
 import * as crypto from 'node:crypto';
 import { sdkQuery } from '../sdk-query.js';
 import type { Variables } from '../web-context.js';
@@ -14,8 +21,10 @@ import {
 import { logger } from '../logger.js';
 import {
   getAllTasks,
+  createChatActionTask,
+  getChatActionSource,
   getDeletedTasks,
-  getTaskById,
+  getTaskById as lookupTask,
   createTask,
   getTaskRunLogs,
   updateTaskWithRevision,
@@ -32,6 +41,7 @@ import {
 import { getMergedTaskRunHistory } from '../task-run-history.js';
 import type { AuthUser, ScheduledTask } from '../types.js';
 import { TIMEZONE } from '../config.js';
+import { onceScheduleInstant, taskTimezone } from '../task-timezone.js';
 import {
   isHostExecutionGroup,
   hasHostExecutionPermission,
@@ -51,8 +61,22 @@ import {
 } from '../script-task-policy.js';
 import { getSystemSettings } from '../runtime-config.js';
 import { listOwnerAttention } from '../personal-agent/product-runtime-store.js';
+import {
+  briefingWindow,
+  dailyWorkBriefing,
+  personalWorkspaceAccess,
+} from '../task-briefing.js';
 
 const tasksRoutes = new Hono<{ Variables: Variables }>();
+tasksRoutes.route('/briefing/delivery', briefingDeliveryRoutes);
+
+// Dedicated subscription routes own the lifecycle of private built-in jobs.
+function getTaskById(id: string) {
+  const task = lookupTask(id);
+  return task?.execution_type === 'builtin' || id.startsWith('builtin-')
+    ? undefined
+    : task;
+}
 
 function canViewTask(task: ScheduledTask, authUser: AuthUser): boolean {
   if (task.execution_mode === 'host' && authUser.role !== 'admin') return false;
@@ -116,9 +140,72 @@ function revisionConflict(c: Context, task: ScheduledTask) {
 
 // --- Routes ---
 
+tasksRoutes.get('/action-items', authMiddleware, (c) => {
+  c.header('Cache-Control', 'private, no-store');
+  const user = c.get('user');
+  const { chatJid, messageId } = c.req.query();
+  if (!chatJid || !messageId || chatJid.length > 512 || messageId.length > 512)
+    return c.json({ error: '无效的来源消息。' }, 400);
+  const origin = readActionMessage(user, chatJid, messageId);
+  const home = getUserHomeGroup(user.id);
+  if (!origin || !home) return c.json({ error: '无法读取这条会话正文。' }, 404);
+  return c.json({
+    ...actionLines(origin.text),
+    author: origin.author,
+    workspace: origin.workspace,
+    timestamp: origin.timestamp,
+    destination: home.name,
+  });
+});
+
+tasksRoutes.get('/:id/message-source', authMiddleware, (c) => {
+  c.header('Cache-Control', 'private, no-store');
+  const user = c.get('user');
+  const task = getTaskById(c.req.param('id'));
+  const source =
+    task &&
+    !task.deleted_at &&
+    task.created_by === user.id &&
+    canViewTask(task, user)
+      ? getChatActionSource(task.id, user.id)
+      : undefined;
+  const origin = source && resolveActionLine(user, source);
+  if (!origin) return c.json({ error: '原文已更改、删除或当前不可见。' }, 404);
+  return c.json(origin);
+});
+
 tasksRoutes.get('/attention', authMiddleware, (c) => {
   const authUser = c.get('user') as AuthUser;
-  return c.json({ items: listOwnerAttention(authUser.id) });
+  return c.json({
+    items: listOwnerAttention(authUser.id, personalWorkspaceAccess(authUser)),
+  });
+});
+
+tasksRoutes.get('/briefing', authMiddleware, (c) => {
+  const zone = c.req.query('tz');
+  if (!zone || zone.length > 100)
+    return c.json({ error: '请提供有效的设备时区。' }, 400);
+  let window: ReturnType<typeof briefingWindow>;
+  try {
+    window = briefingWindow(zone, new Date());
+  } catch {
+    return c.json({ error: '无法识别设备时区。' }, 400);
+  }
+  const page = (key: string) => Number(c.req.query(key) ?? '1');
+  const pages = {
+    attention: page('attention'),
+    runs: page('runs'),
+    upcoming: page('upcoming'),
+  };
+  if (
+    !Object.values(pages).every(
+      (value) => Number.isSafeInteger(value) && value > 0,
+    )
+  ) {
+    return c.json({ error: '页码必须是正整数。' }, 400);
+  }
+  c.header('Cache-Control', 'private, no-store');
+  return c.json(dailyWorkBriefing(c.get('user') as AuthUser, window, pages));
 });
 
 tasksRoutes.get('/', authMiddleware, async (c) => {
@@ -210,20 +297,24 @@ tasksRoutes.post('/', authMiddleware, async (c) => {
   } = validation.data;
   const authUser = c.get('user') as AuthUser;
 
-  // Auto-resolve group_folder/chat_jid from user's home group if not provided
+  // The selected workspace owns the folder. An omitted target uses the owner's home.
   let groupFolder = validation.data.group_folder;
   let chatJid = validation.data.chat_jid;
-  if (!groupFolder || !chatJid) {
+  if (!chatJid) {
     const homeGroup = getUserHomeGroup(authUser.id);
     if (!homeGroup) {
       return c.json({ error: 'User has no home group' }, 400);
     }
-    groupFolder = groupFolder || homeGroup.folder;
-    chatJid = chatJid || homeGroup.jid;
+    chatJid = homeGroup.jid;
   }
 
   const group = getRegisteredGroup(chatJid);
-  if (!group) return c.json({ error: 'Group not found' }, 404);
+  if (
+    !group ||
+    !canAccessGroup({ id: authUser.id, role: authUser.role }, group)
+  )
+    return c.json({ error: 'Group not found' }, 404);
+  groupFolder ??= group.folder;
   if (group.folder !== groupFolder) {
     return c.json(
       { error: 'group_folder does not match chat_jid group folder' },
@@ -231,9 +322,6 @@ tasksRoutes.post('/', authMiddleware, async (c) => {
     );
   }
 
-  if (!canAccessGroup({ id: authUser.id, role: authUser.role }, group)) {
-    return c.json({ error: 'Group not found' }, 404);
-  }
   if (isHostExecutionGroup(group) && !hasHostExecutionPermission(authUser)) {
     return c.json(
       { error: 'Insufficient permissions for host execution mode' },
@@ -287,12 +375,34 @@ tasksRoutes.post('/', authMiddleware, async (c) => {
     return c.json({ error: SCRIPT_TASK_HOST_REQUIRED_ERROR }, 400);
   }
 
-  const taskId = crypto.randomUUID();
+  const source = validation.data.action_source;
+  if (source && (prompt?.trim().length ?? 0) > 1200)
+    return c.json({ error: '行动项内容最多 1200 个字符。' }, 400);
+  if (
+    source &&
+    (schedule_type !== 'once' ||
+      execType !== 'agent' ||
+      validation.data.context_mode === 'group' ||
+      (notify_channels?.length ?? 0) > 0 ||
+      getUserHomeGroup(authUser.id)?.jid !== chatJid ||
+      group.created_by !== authUser.id)
+  )
+    return c.json(
+      { error: '行动项只可保存为个人主工作区的一次性独立任务。' },
+      400,
+    );
+  const taskId = source
+    ? actionTaskId(authUser.id, source)
+    : crypto.randomUUID();
   const now = new Date().toISOString();
 
   let nextRun: string;
+  let timezone: string | null;
   try {
-    nextRun = computeNextRunForSchedule(schedule_type, schedule_value);
+    timezone = taskTimezone(validation.data.schedule_timezone);
+    nextRun = source
+      ? onceScheduleInstant(schedule_value, timezone)
+      : computeNextRunForSchedule(schedule_type, schedule_value, timezone);
   } catch (err) {
     return c.json(
       {
@@ -302,23 +412,46 @@ tasksRoutes.post('/', authMiddleware, async (c) => {
     );
   }
 
-  createTask({
+  const definition = {
     id: taskId,
     group_folder: groupFolder,
     chat_jid: chatJid,
     prompt: prompt || '',
     schedule_type,
     schedule_value,
+    schedule_timezone: timezone,
     context_mode: validation.data.context_mode || 'isolated',
     execution_type: execType,
     execution_mode: taskExecutionMode,
     script_command: script_command ?? null,
     next_run: nextRun,
-    status: 'active',
+    status: 'active' as const,
     created_at: now,
     created_by: authUser.id,
-    notify_channels: notify_channels ?? null,
-  });
+    notify_channels: source ? [] : (notify_channels ?? null),
+  };
+  if (source) {
+    const result = createChatActionTask(
+      definition,
+      source,
+      (existing) =>
+        (!existing || canViewTask(existing, authUser)) &&
+        !!resolveActionLine(authUser, source),
+    );
+    if (result === 'past')
+      return c.json({ error: '请选择将来的执行时间。' }, 400);
+    if (result === 'unavailable')
+      return c.json({ error: '原文已更改或不可见，请重新核对。' }, 409);
+    if (result === 'deleted')
+      return c.json(
+        { error: '这条行动项已在回收站中，可以从任务页恢复。' },
+        409,
+      );
+    if (result === 'existing')
+      return c.json({ success: true, taskId, existing: true });
+  } else {
+    createTask(definition);
+  }
   notifyTaskSchedulerChanged();
 
   return c.json({ success: true, taskId });
@@ -474,6 +607,7 @@ tasksRoutes.patch('/:id', authMiddleware, async (c) => {
       'prompt',
       'schedule_type',
       'schedule_value',
+      'schedule_timezone',
       'context_mode',
       'execution_type',
       'execution_mode',
@@ -589,7 +723,8 @@ tasksRoutes.patch('/:id', authMiddleware, async (c) => {
   // returns 400, telling the owner to fix schedule_value before resuming.
   const scheduleChanged =
     patchData.schedule_type !== undefined ||
-    patchData.schedule_value !== undefined;
+    patchData.schedule_value !== undefined ||
+    patchData.schedule_timezone !== undefined;
   // Rebuild a missing cursor when resuming. This includes future one-shot tasks
   // restored from soft deletion; restore deliberately clears next_run and leaves
   // the definition paused until the user explicitly enables it.
@@ -630,9 +765,22 @@ tasksRoutes.patch('/:id', authMiddleware, async (c) => {
       ) {
         throw new Error('Interval exceeds maximum (1 year)');
       }
+      const timezone = taskTimezone(
+        patchData.schedule_timezone !== undefined
+          ? patchData.schedule_timezone
+          : schedType === 'interval'
+            ? null
+            : existing.schedule_timezone,
+      );
+      if (scheduleChanged) patchData.schedule_timezone = timezone;
       patchData.next_run = enablingOnce
-        ? computeNextRunForTaskResume(schedType, schedValue)
-        : computeNextRunForSchedule(schedType, schedValue);
+        ? computeNextRunForTaskResume(
+            schedType,
+            schedValue,
+            undefined,
+            timezone,
+          )
+        : computeNextRunForSchedule(schedType, schedValue, timezone);
     } catch (err) {
       return c.json(
         {
@@ -979,11 +1127,12 @@ function buildParsePrompt(description: string): string {
   - cron 类型: cron 表达式（推荐 5 段：分 时 日 月 周，也支持 6 段含秒）
   - interval 类型: 毫秒数字符串（如 "3600000" 表示 1 小时）
   - once 类型: ISO 8601 日期时间字符串
+- "schedule_timezone": 用户为 cron 或 once 指定的 IANA 地区时区（例如 America/New_York），没有指定时省略。interval 无需时区。
 - "context_mode": "group" | "isolated" — 上下文模式（默认推荐 "isolated"，表示工作区内独立任务会话，不影响主会话）
 - "summary": string — 用一句话解释你的理解（中文）
 
 注意：
-- cron 表达式中的时间为北京时间（UTC+8）
+- cron 中的钟点按用户指定地区的当地时间原样填写，没有指定时按当前时区。一次性当地时间保留日期和钟点；只有用户给出 UTC 或明确偏移时才加对应后缀。
 - 推荐使用 5 段格式：分 时 日 月 星期
 - 支持特殊字符：*/n（步长）、a-b（范围）、a,b,c（列表）、L（最后）、W（工作日）、#（第N个）
 - 支持预定义表达式：@daily, @hourly, @weekly, @monthly, @yearly
@@ -1006,6 +1155,7 @@ function parseAiResult(
   prompt: string;
   schedule_type: string;
   schedule_value: string;
+  schedule_timezone?: string | null;
   summary: string;
 } | null {
   try {
@@ -1020,6 +1170,7 @@ function parseAiResult(
           : description,
       schedule_type: parsed.schedule_type || 'cron',
       schedule_value: parsed.schedule_value || '',
+      schedule_timezone: parsed.schedule_timezone,
       summary: parsed.summary || '',
     };
   } catch {
@@ -1199,19 +1350,27 @@ tasksRoutes.post('/ai', authMiddleware, async (c) => {
       // Compute next_run using the same validation as REST/MCP. This rejects
       // sub-minute cron schedules before the task can become active.
       let nextRun: string | null = null;
+      let timezone: string | null;
       try {
         if (!['cron', 'interval', 'once'].includes(parsed.schedule_type)) {
           throw new Error('Invalid schedule type');
         }
+        timezone = taskTimezone(parsed.schedule_timezone);
         nextRun = computeNextRunForSchedule(
           parsed.schedule_type as 'cron' | 'interval' | 'once',
           parsed.schedule_value,
+          timezone,
         );
-      } catch {
+      } catch (err) {
         // Invalid schedule, keep paused
         updateParsedTask({
           status: 'paused',
-          prompt: parsed.prompt,
+          prompt: description,
+          schedule_value: '',
+          last_result:
+            err instanceof Error
+              ? err.message
+              : '调度设置无效，请编辑任务后重新启用。',
         });
         logger.warn(
           { taskId, scheduleValue: parsed.schedule_value },
@@ -1225,6 +1384,7 @@ tasksRoutes.post('/ai', authMiddleware, async (c) => {
           prompt: parsed.prompt,
           schedule_type: parsed.schedule_type as 'cron' | 'interval' | 'once',
           schedule_value: parsed.schedule_value,
+          schedule_timezone: timezone,
           next_run: nextRun,
           status: 'active',
         })
@@ -1279,6 +1439,19 @@ tasksRoutes.post('/parse', authMiddleware, async (c) => {
       return c.json({ error: 'AI 返回格式异常，请重试或切换到手动模式' }, 502);
     }
 
+    try {
+      parsed.schedule_timezone = taskTimezone(parsed.schedule_timezone);
+      computeNextRunForSchedule(
+        parsed.schedule_type as 'cron' | 'interval' | 'once',
+        parsed.schedule_value,
+        parsed.schedule_timezone,
+      );
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : '调度设置无效' },
+        400,
+      );
+    }
     return c.json({ success: true, parsed });
   } catch (err) {
     logger.warn({ err }, 'task-parse: failed to parse AI response');

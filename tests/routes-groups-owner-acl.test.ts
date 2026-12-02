@@ -113,6 +113,81 @@ afterEach(() => {
   delete process.env.SKYDOT_TEST_USER_ROLE;
 });
 
+describe('searching the visible message history', () => {
+  test('uses the history ACL and pages tied timestamps without matching internal text', async () => {
+    const jid = 'web:search-fixture';
+    const timestamp = '2026-11-01T10:00:00.000Z';
+    db.setRegisteredGroup(jid, {
+      name: 'Search',
+      folder: 'search-fixture',
+      added_at: timestamp,
+      executionMode: 'container',
+      created_by: OWNER_ID,
+    });
+    db.ensureChatExists(jid);
+    const term = '内部评审.[%_]';
+    const add = (
+      id: string,
+      text: string,
+      sender = 'human',
+      opts?: Parameters<typeof db.storeMessageDirect>[7],
+    ) =>
+      db.storeMessageDirect(
+        id,
+        jid,
+        sender,
+        sender,
+        text,
+        timestamp,
+        sender === 'dot',
+        opts,
+      );
+    add('older', '会前准备');
+    add('match', '明天召开' + term);
+    add(
+      'hidden-detail',
+      '<details>\n<summary>💭 Reasoning</summary>' + term + '</details>',
+      'dot',
+    );
+    add('hidden-queue', term, 'human', { meta: { deliveryStatus: 'queued' } });
+    add('hidden-system', term, '__system__');
+    add('newer', '请带上资料', 'dot', { tokenUsage: term });
+    for (let i = 0; i < 100; i++) add('filler-' + i, '常规消息');
+    const url = `/${encodeURIComponent(jid)}/messages?search=${encodeURIComponent(term)}`;
+    asUser(ADMIN_ID, 'admin');
+    expect((await groupRoutes.request(url)).status).toBe(404);
+    asUser(OWNER_ID);
+    expect((await groupRoutes.request(url + '&agentId=foreign')).status).toBe(
+      404,
+    );
+    const first = await (await groupRoutes.request(url)).json();
+    expect(first.hits).toEqual([]);
+    const params = new URLSearchParams({
+      beforeId: first.next.id,
+      beforeJid: first.next.chatJid,
+    });
+    const second = await (await groupRoutes.request(`${url}&${params}`)).json();
+    expect(second.next).toBeNull();
+    expect(second.hits).toEqual([
+      {
+        id: 'match',
+        chatJid: jid,
+        timestamp,
+        author: 'human',
+        beforeMatch: '明天召开',
+        match: term,
+        afterMatch: '',
+        older: { author: 'human', text: '会前准备' },
+        newer: { author: 'dot', text: '请带上资料' },
+      },
+    ]);
+    expect(
+      (await groupRoutes.request(url + '&beforeJid=foreign&beforeId=match'))
+        .status,
+    ).toBe(409);
+  });
+});
+
 describe('POST /:jid/reset-owner (admin break-glass)', () => {
   const JID = 'feishu:stuck-group';
   const FOLDER = 'stuck-group';

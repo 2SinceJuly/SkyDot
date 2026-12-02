@@ -166,6 +166,155 @@ beforeAll(() => {
   db.initDatabase();
 });
 
+describe('personal daily briefing', () => {
+  test('keeps the durable cancellation over a mirror and caps the display after counting visible tasks', async () => {
+    const ids = Array.from(
+      { length: 14 },
+      (_, i) => 'brief-cap-' + String(i).padStart(2, '0'),
+    );
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-05T09:00:00Z'));
+    try {
+      for (const id of ids)
+        createTask(id, OWNER_ID, { next_run: '2026-10-05T13:00:00.000Z' });
+      const task = db.getTaskById(ids[0])!;
+      const { run } = db.createTaskRun({
+        task,
+        triggerType: 'manual',
+        idempotencyKey: 'brief-cancel',
+      });
+      expect(db.cancelTaskRun(run.id, '手工取消')).toBe(true);
+      db.logTaskRun({
+        task_id: task.id,
+        run_at: new Date().toISOString(),
+        duration_ms: 25,
+        status: 'error',
+        result: null,
+        error: '工作进程退出',
+      });
+      vi.setSystemTime(new Date(Date.now() + 1000));
+      const response = await tasksRoutes.request('/briefing?tz=UTC');
+      const page = await response.json();
+      expect(page.runs.items).toEqual([
+        expect.objectContaining({
+          taskId: task.id,
+          status: 'cancelled',
+          excerpt: '手工取消',
+        }),
+      ]);
+      expect(page.upcoming.total).toBe(14);
+      expect(
+        page.upcoming.items.map((item: { taskId: string }) => item.taskId),
+      ).toEqual(ids.slice(0, 12));
+      const second = await (
+        await tasksRoutes.request('/briefing?tz=UTC&upcoming=2')
+      ).json();
+      expect(
+        second.upcoming.items.map((item: { taskId: string }) => item.taskId),
+      ).toEqual(ids.slice(12));
+      expect(second.runs.items).toEqual(page.runs.items);
+      expect(
+        (await tasksRoutes.request('/briefing?tz=UTC&runs=-1')).status,
+      ).toBe(400);
+    } finally {
+      vi.useRealTimers();
+      for (const id of ids) db.deleteTask(id);
+    }
+  });
+  test('uses terminal runs and remaining fires after current owner, workspace and host checks', async () => {
+    const instant = new Date('2026-11-01T15:30:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(instant);
+    const taskIds = [
+      'brief-success',
+      'brief-foreign',
+      'brief-host',
+      'brief-unattributed',
+      'brief-gone',
+      'brief-tomorrow',
+      'brief-paused',
+    ];
+    try {
+      const upcomingTime = '2026-11-02T04:59:59.999Z';
+      createTask(taskIds[0], OWNER_ID, { next_run: upcomingTime });
+      createTask(taskIds[1], 'another-person', { next_run: upcomingTime });
+      createTask(taskIds[2], OWNER_ID, {
+        execution_mode: 'host',
+        next_run: upcomingTime,
+      });
+      createTask(taskIds[3], null, { next_run: upcomingTime });
+      createTask(taskIds[4], OWNER_ID, {
+        chat_jid: 'web:no-longer-present',
+        next_run: upcomingTime,
+      });
+      createTask(taskIds[5], OWNER_ID, { next_run: '2026-11-02T05:00:00Z' });
+      createTask(taskIds[6], OWNER_ID, {
+        status: 'paused',
+        next_run: upcomingTime,
+      });
+      for (const id of taskIds.slice(0, 5)) {
+        db.logTaskRun({
+          task_id: id,
+          run_at: '2026-10-31T03:59:59.700Z',
+          duration_ms: 400,
+          status: 'success',
+          result: '昨天生成的摘要',
+          error: null,
+        });
+        // Later pending work must not displace the latest finished result.
+        for (let index = 0; index < 205; index++)
+          db.logTaskRun({
+            task_id: id,
+            run_at: '2026-11-01T14:00:00.000Z',
+            duration_ms: 0,
+            status: 'running',
+            result: null,
+            error: null,
+          });
+      }
+      const request = () =>
+        tasksRoutes.request('/briefing?tz=America%2FNew_York');
+      const response = await request();
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toContain('no-store');
+      const page = await response.json();
+      expect(page.runs.items).toEqual([
+        {
+          taskId: taskIds[0],
+          title: 'prompt for brief-success',
+          at: '2026-10-31T04:00:00.100Z',
+          status: 'success',
+          excerpt: '昨天生成的摘要',
+        },
+      ]);
+      expect(page.upcoming.items).toEqual([
+        {
+          taskId: taskIds[0],
+          title: 'prompt for brief-success',
+          at: upcomingTime,
+        },
+      ]);
+      expect(page.upcoming.total).toBe(1);
+      const wire = JSON.stringify(page);
+      for (const id of taskIds.slice(1)) expect(wire).not.toContain(id);
+      db.setRegisteredGroup(GROUP_JID, {
+        ...db.getRegisteredGroup(GROUP_JID)!,
+        created_by: 'new-owner',
+      });
+      expect((await (await request()).json()).runs.total).toBe(0);
+      asUser('new-owner', 'admin');
+      expect((await (await request()).json()).runs.total).toBe(0);
+      expect(
+        (await tasksRoutes.request('/briefing?tz=NoSuchZone')).status,
+      ).toBe(400);
+      expect((await tasksRoutes.request('/briefing')).status).toBe(400);
+    } finally {
+      vi.useRealTimers();
+      for (const id of taskIds) db.deleteTask(id);
+    }
+  });
+});
+
 beforeEach(() => {
   for (const id of [
     'dirty-source-task',
@@ -213,10 +362,39 @@ afterEach(() => {
 });
 
 afterAll(() => {
+  db.closeDatabase();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 describe('tasks route ownership and cleanup contract', () => {
+  test('a selected workspace supplies its own folder and still requires access', async () => {
+    const body = {
+      chat_jid: GROUP_JID,
+      prompt: '会前提醒',
+      schedule_type: 'once',
+      schedule_value: new Date(Date.now() + 86_400_000).toISOString(),
+    };
+    const create = (data: Record<string, unknown>) =>
+      tasksRoutes.request('/', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+    asUser('different-meeting-owner', 'member');
+    expect((await create(body)).status).toBe(404);
+    asUser(OWNER_ID, 'admin');
+    expect(
+      (await create({ ...body, group_folder: 'unrelated-folder' })).status,
+    ).toBe(400);
+    const res = await create(body);
+    expect(res.status).toBe(200);
+    const { taskId } = (await res.json()) as { taskId: string };
+    try {
+      expect(db.getTaskById(taskId)?.group_folder).toBe(GROUP_FOLDER);
+    } finally {
+      db.deleteTask(taskId);
+    }
+  });
   test('admin host-only mode rejects explicit Docker task creation', async () => {
     runtimeConfig.saveSystemSettings({ adminHostOnlyMode: true });
     asUser(OWNER_ID, 'admin');
@@ -253,6 +431,146 @@ describe('tasks route ownership and cleanup contract', () => {
     } finally {
       runtimeConfig.saveSystemSettings({ adminHostOnlyMode: false });
     }
+  });
+
+  test('tracks weekday cron across both New York transitions independently from Tokyo', async () => {
+    const { computeNextRunForSchedule } =
+      await import('../src/task-scheduler.js');
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      for (const [anchor, ny, tokyo] of [
+        [
+          '2028-03-10T14:01:00Z',
+          '2028-03-13T13:00:00.000Z',
+          '2028-03-13T00:00:00.000Z',
+        ],
+        [
+          '2028-11-03T13:01:00Z',
+          '2028-11-06T14:00:00.000Z',
+          '2028-11-06T00:00:00.000Z',
+        ],
+      ] as const) {
+        clock.mockReturnValue(Date.parse(anchor));
+        expect(
+          computeNextRunForSchedule('cron', '0 9 * * 1-5', 'America/New_York'),
+        ).toBe(ny);
+        expect(
+          computeNextRunForSchedule('cron', '0 9 * * 1-5', 'Asia/Tokyo'),
+        ).toBe(tokyo);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test('keeps the regional clock from natural language and leaves an invalid one paused with a reason', async () => {
+    asUser(OWNER_ID);
+    const year = new Date().getUTCFullYear() + 2;
+    const request = async (timezone: string) => {
+      sdkQueryMock.mockResolvedValueOnce(
+        JSON.stringify({
+          prompt: '核对会议',
+          schedule_type: 'once',
+          schedule_value: year + '-01-10T09:00:00',
+          schedule_timezone: timezone,
+        }),
+      );
+      const response = await tasksRoutes.request('/ai', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          description: '按指定地区安排上午九点的会议',
+          chat_jid: GROUP_JID,
+        }),
+      });
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { taskId: string }).taskId;
+    };
+    const good = await request('America/New_York');
+    await vi.waitFor(() =>
+      expect(db.getTaskById(good)).toMatchObject({
+        status: 'active',
+        next_run: year + '-01-10T14:00:00.000Z',
+        schedule_timezone: 'America/New_York',
+      }),
+    );
+    const bad = await request('Unknown/Here');
+    await vi.waitFor(() =>
+      expect(db.getTaskById(bad)).toMatchObject({
+        status: 'paused',
+        next_run: null,
+        last_result: expect.stringContaining('IANA'),
+      }),
+    );
+    expect((await patchTask(bad, { status: 'active' })).status).toBe(400);
+  });
+
+  test('creates independent regional schedules, recomputes an authorized edit, and restores a missing cursor', async () => {
+    asUser(OWNER_ID);
+    const year = new Date().getUTCFullYear() + 2;
+    const value = year + '-01-10T09:00';
+    const post = (timezone: string) =>
+      tasksRoutes.request('/', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          group_folder: GROUP_FOLDER,
+          chat_jid: GROUP_JID,
+          prompt: 'regional morning',
+          schedule_type: 'once',
+          schedule_value: value,
+          schedule_timezone: timezone,
+        }),
+      });
+    const saved = await post('US/Eastern');
+    expect(saved.status).toBe(200);
+    const { taskId } = (await saved.json()) as { taskId: string };
+    expect(db.getTaskById(taskId)).toMatchObject({
+      schedule_timezone: 'America/New_York',
+      next_run: year + '-01-10T14:00:00.000Z',
+      revision: 1,
+    });
+    expect(
+      (await patchTask(taskId, { schedule_timezone: 'Unknown/Here' })).status,
+    ).toBe(400);
+    expect(db.getTaskById(taskId)?.revision).toBe(1);
+    expect(
+      (await patchTask(taskId, { schedule_timezone: 'Asia/Tokyo' })).status,
+    ).toBe(200);
+    expect(db.getTaskById(taskId)).toMatchObject({
+      schedule_timezone: 'Asia/Tokyo',
+      next_run: year + '-01-10T00:00:00.000Z',
+    });
+    expect(
+      (
+        await patchTask(taskId, {
+          expected_revision: 1,
+          schedule_timezone: 'UTC',
+        })
+      ).status,
+    ).toBe(409);
+    db.updateTask(taskId, { status: 'paused', next_run: null });
+    expect((await patchTask(taskId, { status: 'active' })).status).toBe(200);
+    expect(db.getTaskById(taskId)?.next_run).toBe(
+      year + '-01-10T00:00:00.000Z',
+    );
+    asUser('someone-else');
+    expect(
+      (await patchTask(taskId, { schedule_timezone: 'Europe/London' })).status,
+    ).not.toBe(200);
+    asUser(OWNER_ID);
+    expect(
+      (
+        await patchTask(taskId, {
+          schedule_type: 'interval',
+          schedule_value: '600000',
+        })
+      ).status,
+    ).toBe(200);
+    expect(db.getTaskById(taskId)?.schedule_timezone).toBeNull();
+    expect(
+      (await patchTask(taskId, { schedule_timezone: 'Asia/Tokyo' })).status,
+    ).toBe(400);
   });
 
   test('create and patch reject cron schedules faster than once per minute', async () => {

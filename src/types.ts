@@ -512,8 +512,9 @@ export interface ScheduledTask {
   prompt: string;
   schedule_type: 'cron' | 'interval' | 'once';
   schedule_value: string;
+  schedule_timezone?: string | null;
   context_mode: 'group' | 'isolated';
-  execution_type: 'agent' | 'script';
+  execution_type: 'agent' | 'script' | 'builtin';
   script_command: string | null;
   execution_mode?: 'host' | 'container' | null;
   workspace_jid?: string | null;
@@ -581,12 +582,13 @@ export interface TaskRunNotificationReceipt {
  * must never silently switch to a newer task definition.
  */
 export interface TaskRunDefinitionSnapshot {
+  schedule_timezone?: string;
   prompt: string;
   group_folder: string;
   chat_jid: string;
   delivery_route_jid: string | null;
   context_mode: 'group' | 'isolated';
-  execution_type: 'agent' | 'script';
+  execution_type: 'agent' | 'script' | 'builtin';
   execution_mode: 'host' | 'container' | null;
   script_command: string | null;
   notify_channels: string[] | null;

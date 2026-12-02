@@ -73,6 +73,7 @@ export const TaskPatchSchema = z.object({
   prompt: z.string().max(MAX_TASK_PROMPT_LENGTH).optional(),
   schedule_type: z.enum(['cron', 'interval', 'once']).optional(),
   schedule_value: z.string().optional(),
+  schedule_timezone: z.string().min(1).max(96).nullable().optional(),
   context_mode: z.enum(['group', 'isolated']).optional(),
   execution_type: z.enum(['agent', 'script']).optional(),
   execution_mode: z.enum(['host', 'container']).optional(),
@@ -132,14 +133,25 @@ const MIN_INTERVAL_MS = 60 * 1000;
 // JS Date 安全上限（约 8.64e15ms after 1970）。once 任务给 100 年余量足够。
 const MAX_ONCE_TIMESTAMP_MS = 100 * 365 * 24 * 60 * 60 * 1000;
 
+export const ChatActionSourceSchema = z
+  .object({
+    chatJid: z.string().min(1).max(512),
+    messageId: z.string().min(1).max(512),
+    line: z.number().int().min(1).max(500),
+    hash: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .strict();
+
 export const TaskCreateSchema = z
   .object({
+    action_source: ChatActionSourceSchema.optional(),
     group_folder: z.string().min(1).optional(),
     chat_jid: z.string().min(1).optional(),
     // See MAX_TASK_PROMPT_LENGTH: the same bound applies on every writer.
     prompt: z.string().max(MAX_TASK_PROMPT_LENGTH).optional().default(''),
     schedule_type: z.enum(['cron', 'interval', 'once']),
     schedule_value: z.string().min(1),
+    schedule_timezone: z.string().min(1).max(96).nullable().optional(),
     context_mode: z.enum(['group', 'isolated']).optional(),
     execution_type: z.enum(['agent', 'script']).optional(),
     execution_mode: z.enum(['host', 'container']).optional(),
@@ -606,32 +618,29 @@ export const WorkspaceMemoryVersionsQuerySchema = z
   })
   .strict();
 
-export const SkyDotOwnerProfileMutationSchema = z.discriminatedUnion(
-  'action',
-  [
-    z
-      .object({
-        action: z.literal('set'),
-        preferredAddress: z.string().trim().min(1).max(200),
-        expectedRevision: z.number().int().min(0).optional(),
-        idempotencyKey: z.string().trim().min(1).max(128).optional(),
-      })
-      .strict(),
-    z
-      .object({
-        action: z.literal('clear'),
-        expectedRevision: z.number().int().positive(),
-        idempotencyKey: z.string().trim().min(1).max(128).optional(),
-      })
-      .strict(),
-    z
-      .object({
-        action: z.literal('skip'),
-        expectedOnboardingRevision: z.number().int().min(0).optional(),
-      })
-      .strict(),
-  ],
-);
+export const SkyDotOwnerProfileMutationSchema = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('set'),
+      preferredAddress: z.string().trim().min(1).max(200),
+      expectedRevision: z.number().int().min(0).optional(),
+      idempotencyKey: z.string().trim().min(1).max(128).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('clear'),
+      expectedRevision: z.number().int().positive(),
+      idempotencyKey: z.string().trim().min(1).max(128).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('skip'),
+      expectedOnboardingRevision: z.number().int().min(0).optional(),
+    })
+    .strict(),
+]);
 
 export const ClaudeConfigSchema = z.object({
   anthropicBaseUrl: z.string(),

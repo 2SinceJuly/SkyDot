@@ -25,6 +25,14 @@ export const GroupMessageSchema = z
       .max(8)
       .default([])
       .transform((ids) => [...new Set(ids)].sort()),
+    reply_to: z
+      .object({
+        message_id: z.string().min(1).max(256),
+        member_id: z.uuid(),
+        member_revision: z.number().int().positive(),
+      })
+      .strict()
+      .optional(),
     dispatch: z.boolean().optional(),
   })
   .strict();

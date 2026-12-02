@@ -1,4 +1,10 @@
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import {
+  DOT_TEMPLATE_MAX_BYTES,
+  exportDotTemplate,
+  parseDotTemplate,
+} from '../portable-dot-template.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -41,10 +47,12 @@ import {
   archiveAgentProfile,
   createAgentProfile,
   createQuickBotWithWorkspace,
+  importDotTemplate,
   getUserById,
   getAgentProfilePromptVersion,
   getAgentProfileForUser,
   getAllRegisteredGroups,
+  getRegisteredGroup,
   getOrCreateDefaultAgentProfile,
   getWorkspaceAgentProfileId,
   listAgentChannelMountsForProfile,
@@ -82,6 +90,7 @@ import {
   getSystemSettings,
 } from '../runtime-config.js';
 import { botChatEntries } from '../bot-entry.js';
+import { mainRouteForWorkspace } from '../personal-agent/durable-main.js';
 
 const agentProfileRoutes = new Hono<{ Variables: Variables }>();
 const AVATARS_DIR = path.join(DATA_DIR, 'avatars');
@@ -122,12 +131,20 @@ agentProfileRoutes.get('/:id/chat-entry', authMiddleware, (c) => {
   const entries = botChatEntries(c.get('user'), c.req.param('id'));
   if (!entries) return c.json({ error: '智能体配置不存在' }, 404);
   const jid = c.req.query('workspace_jid');
-  return c.json({
-    destination:
-      (jid
-        ? entries.find((entry) => entry.workspace_jid === jid)
-        : entries[0]) ?? null,
-  });
+  const destination =
+    (jid ? entries.find((entry) => entry.workspace_jid === jid) : entries[0]) ??
+    null;
+  if (destination && c.req.query('attachment') === 'image') {
+    const group = getRegisteredGroup(destination.workspace_jid);
+    const accepts_images =
+      !!group &&
+      mainRouteForWorkspace(destination.workspace_jid, group, {
+        hasAttachments: true,
+        isClear: false,
+      }) === 'passthrough';
+    return c.json({ destination: { ...destination, accepts_images } });
+  }
+  return c.json({ destination });
 });
 
 agentProfileRoutes.get('/', authMiddleware, (c) => {
@@ -154,6 +171,57 @@ agentProfileRoutes.get('/', authMiddleware, (c) => {
     default_model_config_id: defaultModelConfigId,
   });
 });
+
+agentProfileRoutes.get('/:id/template', authMiddleware, (c) => {
+  c.header('Cache-Control', 'private, no-store');
+  const profile = getAgentProfileForUser(c.req.param('id'), c.get('user').id);
+  if (!profile || profile.is_default)
+    return c.json({ error: '找不到可导出的自定义 Dot。' }, 404);
+  try {
+    return c.json({ template: exportDotTemplate(profile) });
+  } catch {
+    return c.json(
+      { error: '当前已保存的角色字段超过模板限制，请检查后再导出。' },
+      422,
+    );
+  }
+});
+
+agentProfileRoutes.post(
+  '/import-template',
+  authMiddleware,
+  bodyLimit({
+    maxSize: DOT_TEMPLATE_MAX_BYTES + 1024,
+    onError: (c) => c.json({ error: '角色模板最多 512 KiB。' }, 413),
+  }),
+  async (c) => {
+    const input = z
+      .strictObject({
+        expected_owner: z.string().min(1).max(128),
+        template: z.unknown(),
+      })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!input.success)
+      return c.json({ error: '导入请求无效，请重新选择模板。' }, 400);
+    const owner = c.get('user').id;
+    if (input.data.expected_owner !== owner)
+      return c.json({ error: '登录账号已更换，请在当前账号重新确认。' }, 409);
+    const current = getUserById(owner);
+    if (!current || current.status !== 'active' || current.must_change_password)
+      return c.json({ error: '当前账号不能导入 Dot。' }, 403);
+    let template;
+    try {
+      template = parseDotTemplate(input.data.template);
+    } catch (error) {
+      return c.json(
+        { error: error instanceof Error ? error.message : '模板无效。' },
+        400,
+      );
+    }
+    const result = importDotTemplate(owner, template.role);
+    return c.json(result, result.replayed ? 200 : 201);
+  },
+);
 
 function modelConfigExists(modelConfigId: string): boolean {
   return getProviders().some((provider) => provider.id === modelConfigId);

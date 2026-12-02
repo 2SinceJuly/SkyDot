@@ -14,7 +14,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { Message } from '../../stores/chat';
+import { type Message, useChatStore } from '../../stores/chat';
 import { useAuthStore } from '../../stores/auth';
 import { EmojiAvatar } from '../common/EmojiAvatar';
 import { BotIdentityAvatar } from '../common/BotIdentityAvatar';
@@ -26,7 +26,11 @@ import { mediumTap } from '../../hooks/useHaptic';
 import { useDisplayMode } from '../../hooks/useDisplayMode';
 import { formatThinkingDuration } from '../../utils/thinking-duration';
 import { resolveAgentDisplayIdentity } from '../../utils/agent-identity';
-import { getPresentedMessageContent } from '../../lib/message-presentation';
+import {
+  getPresentedMessageContent,
+  quoteMessage,
+  type MessageQuote,
+} from '../../lib/message-presentation';
 import { getMessageDisplayTimestamp } from '../../lib/message-timeline';
 import {
   getAuthoritativeTokenBreakdown,
@@ -37,12 +41,18 @@ import {
 import { WorkflowRunCard } from './WorkflowRunCard';
 import type { WorkflowRunSnapshot } from '../../stream-event.types';
 
+const ActionItemsDialog = lazy(() =>
+  import('./ActionItemsDialog').then((module) => ({
+    default: module.ActionItemsDialog,
+  })),
+);
 const ShareImageDialog = lazy(() =>
   import('./ShareImageDialog').then((m) => ({ default: m.ShareImageDialog })),
 );
 
 interface MessageBubbleProps {
   message: Message;
+  onQuote?: (quote: MessageQuote) => void;
   showTime: boolean;
   showAuthor?: boolean;
   thinkingContent?: string;
@@ -215,6 +225,7 @@ function TokenUsageDisplay({
 export const MessageBubble = memo(
   function MessageBubble({
     message,
+    onQuote,
     showTime,
     showAuthor = true,
     thinkingContent,
@@ -259,6 +270,51 @@ export const MessageBubble = memo(
     const { mode: displayMode } = useDisplayMode();
     const isUser = !message.is_from_me;
     const presentedContent = getPresentedMessageContent(message);
+    const selectQuote =
+      onQuote && presentedContent.trim()
+        ? () =>
+            onQuote(
+              quoteMessage(
+                isUser
+                  ? message.sender_name || currentUser?.display_name || '我'
+                  : agentIdentity.name,
+                presentedContent,
+              ),
+            )
+        : undefined;
+    const readAloudId =
+      message.is_from_me &&
+      presentedContent.trim() &&
+      (!message.source_kind ||
+        [
+          'legacy',
+          'sdk_final',
+          'sdk_send_message',
+          'scheduled_task_result',
+        ].includes(message.source_kind)) &&
+      (!message.finalization_reason ||
+        message.finalization_reason === 'completed')
+        ? JSON.stringify([currentUser?.id, message.chat_jid, message.id])
+        : undefined;
+    const [showActionItems, setShowActionItems] = useState(false);
+    const sourceJid = message.chat_jid?.split('#agent:')[0];
+    const ownsSource = useChatStore(
+      (state) => state.groups[sourceJid]?.can_modify,
+    );
+    const openActionItems =
+      sourceJid?.startsWith('web:') && ownsSource && presentedContent.trim()
+        ? () => setShowActionItems(true)
+        : undefined;
+    const actionDialog = showActionItems && (
+      <Suspense>
+        <ActionItemsDialog
+          key={message.chat_jid + ':' + message.id}
+          chatJid={message.chat_jid}
+          messageId={message.id}
+          close={() => setShowActionItems(false)}
+        />
+      </Suspense>
+    );
     const completedWorkflowRuns = message.workflow_runs?.filter(
       (run) => run.status !== 'running',
     );
@@ -549,6 +605,7 @@ export const MessageBubble = memo(
                 <ConversationMessageBody
                   content={presentedContent}
                   bot
+                  readAloudId={readAloudId}
                   groupJid={message.chat_jid}
                 />
               ) : (
@@ -570,9 +627,11 @@ export const MessageBubble = memo(
             />
           )}
           {detailsSheet}
+          {actionDialog}
           {contextMenu && (
             <MessageContextMenu
               content={presentedContent}
+              onQuote={selectQuote}
               position={contextMenu}
               onClose={() => {
                 setContextMenu(null);
@@ -581,6 +640,7 @@ export const MessageBubble = memo(
               chatJid={message.chat_jid}
               messageId={message.id}
               allowFeedback={isAI}
+              onActionItems={openActionItems}
               onDetails={() => setShowDetails(true)}
               onShareImage={isAI ? () => setShowShareDialog(true) : undefined}
             />
@@ -657,9 +717,11 @@ export const MessageBubble = memo(
             />
           )}
           {detailsSheet}
+          {actionDialog}
           {contextMenu && (
             <MessageContextMenu
               content={presentedContent}
+              onQuote={selectQuote}
               position={contextMenu}
               onClose={() => {
                 setContextMenu(null);
@@ -667,6 +729,7 @@ export const MessageBubble = memo(
               }}
               chatJid={message.chat_jid}
               messageId={message.id}
+              onActionItems={openActionItems}
               onDetails={() => setShowDetails(true)}
             />
           )}
@@ -798,6 +861,7 @@ export const MessageBubble = memo(
                   <ConversationMessageBody
                     content={presentedContent}
                     bot
+                    readAloudId={readAloudId}
                     groupJid={message.chat_jid}
                   />
                 </div>
@@ -849,9 +913,11 @@ export const MessageBubble = memo(
           />
         )}
         {detailsSheet}
+        {actionDialog}
         {contextMenu && (
           <MessageContextMenu
             content={presentedContent}
+            onQuote={selectQuote}
             position={contextMenu}
             onClose={() => {
               setContextMenu(null);
@@ -860,6 +926,7 @@ export const MessageBubble = memo(
             chatJid={message.chat_jid}
             messageId={message.id}
             allowFeedback
+            onActionItems={openActionItems}
             onDetails={() => setShowDetails(true)}
             onShareImage={() => setShowShareDialog(true)}
           />
@@ -880,6 +947,8 @@ export const MessageBubble = memo(
     );
   },
   (prev, next) =>
+    prev.onQuote === next.onQuote &&
+    prev.message.sender_name === next.message.sender_name &&
     prev.message.id === next.message.id &&
     prev.message.content === next.message.content &&
     prev.message.token_usage === next.message.token_usage &&

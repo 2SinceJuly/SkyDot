@@ -1,0 +1,23 @@
+{
+  "browser": "158.0.8127.37",
+  "voices": [
+    {
+      "name": "Microsoft Huihui - Chinese (Simplified, PRC)",
+      "lang": "zh-CN"
+    },
+    {
+      "name": "Microsoft Kangkang - Chinese (Simplified, PRC)",
+      "lang": "zh-CN"
+    },
+    {
+      "name": "Microsoft Yaoyao - Chinese (Simplified, PRC)",
+      "lang": "zh-CN"
+    }
+  ],
+  "chosen": "Microsoft Huihui - Chinese (Simplified, PRC)",
+  "characters": 218,
+  "submitted": 13,
+  "starts": 13,
+  "ends": 13,
+  "boundaries": 141
+}

@@ -1,11 +1,18 @@
+import type { SearchHistoryRow } from './message-history-search.js';
 import { createGroupDiscussionSchema } from './bot-groups/discussion-schema.js';
+import {
+  bindBuiltinTaskDatabase,
+  revokeBuiltinChat,
+} from './builtin-task-storage.js';
 import { bindGroupDiscussionDatabase } from './bot-groups/discussion-store.js';
 import crypto from 'crypto';
+import { bindWebPushDatabase } from './web-push-store.js';
 import Database from './sqlite-compat.js';
 import fs from 'fs';
 import path from 'path';
 
 import { STORE_DIR, GROUPS_DIR } from './config.js';
+import type { TemplateRole } from './portable-dot-template.js';
 import { normalizeAgentEffort } from './agent-effort.js';
 import { logger } from './logger.js';
 import {
@@ -83,6 +90,8 @@ import {
 import {
   bindChannelReliabilityDatabase,
   createChannelReliabilitySchema,
+  recordChannelInbox,
+  transitionChannelInbox,
 } from './channel-reliability-store.js';
 import {
   bindWorkspaceMemoryDatabase,
@@ -146,7 +155,7 @@ let db: InstanceType<typeof Database>;
  * restating the number. Hardcoding it meant every schema bump edited a dozen
  * unrelated test files, which is churn that hides real assertion changes.
  */
-export const CURRENT_SCHEMA_VERSION = 107;
+export const CURRENT_SCHEMA_VERSION = 110;
 
 export function isDatabaseInitialized(): boolean {
   return Boolean(db?.open);
@@ -621,6 +630,7 @@ export function initDatabase(): void {
       prompt TEXT NOT NULL,
       schedule_type TEXT NOT NULL,
       schedule_value TEXT NOT NULL,
+      schedule_timezone TEXT,
       context_mode TEXT DEFAULT 'isolated',
       execution_type TEXT DEFAULT 'agent',
       script_command TEXT,
@@ -639,6 +649,19 @@ export function initDatabase(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_next_run ON scheduled_tasks(next_run);
     CREATE INDEX IF NOT EXISTS idx_status ON scheduled_tasks(status);
+
+    -- v109 -> v110: selected message anchors, with no historical source inferred.
+    CREATE TABLE IF NOT EXISTS chat_action_sources (
+      task_id TEXT PRIMARY KEY REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+      owner_id TEXT NOT NULL,
+      chat_jid TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      line_index INTEGER NOT NULL,
+      line_hash TEXT NOT NULL
+    );
+    -- Legacy stores with unrelated FK orphans can run with foreign_keys=OFF.
+    CREATE TRIGGER IF NOT EXISTS forget_chat_action_source AFTER DELETE ON scheduled_tasks
+      BEGIN DELETE FROM chat_action_sources WHERE task_id=OLD.id; END;
 
     CREATE TABLE IF NOT EXISTS task_run_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1312,6 +1335,7 @@ export function initDatabase(): void {
     'INTEGER NOT NULL DEFAULT 0',
   );
   ensureColumn('scheduled_tasks', 'created_by', 'TEXT');
+  ensureColumn('scheduled_tasks', 'schedule_timezone', 'TEXT');
   ensureColumn('scheduled_tasks', 'execution_type', "TEXT DEFAULT 'agent'");
   ensureColumn('scheduled_tasks', 'script_command', 'TEXT');
   ensureColumn('scheduled_tasks', 'notify_channels', 'TEXT');
@@ -1551,6 +1575,7 @@ export function initDatabase(): void {
     'prompt',
     'schedule_type',
     'schedule_value',
+    'schedule_timezone',
     'context_mode',
     'next_run',
     'last_run',
@@ -2535,6 +2560,7 @@ export function initDatabase(): void {
   // v72 -> v73: immutable Goal execution contexts and managed-task marker.
   // v82 -> v83: immutable Group origins and occurrence-to-Handoff contracts.
   createPersonalGoalSchema(db);
+  bindBuiltinTaskDatabase(db);
   bindPersonalGoalDatabase(db);
   // v70 -> v71 runtime identities; v73 -> v74 control intents and answer bindings.
   // v106 -> v107 adds a sanitized terminal failure snapshot to product inputs.
@@ -2548,6 +2574,8 @@ export function initDatabase(): void {
   bindProductRuntimeDatabase(db);
   createMessageFeedbackSchema(db);
   bindMessageFeedbackDatabase(db);
+  // v107 -> v108: per-login, opt-in background Dot notifications.
+  bindWebPushDatabase(db);
   // v71 -> v72 approvals; v73 adds Goal/run scope and expiry/resolution.
   // v92 -> v93: typed MCP call approvals/dispatch receipts, preserving artifact CHECKs.
   createApprovalSchema(db);
@@ -2822,6 +2850,81 @@ export function storeMessageDirect(
     meta?.deliveryUpdatedAt ?? null,
   );
   return effectiveMsgId;
+}
+
+export interface WebInputReceipt {
+  messageId: string;
+  timestamp: string;
+  disposition: 'started' | 'queued' | 'steered';
+  runId?: string;
+}
+
+export interface WebInputRequest {
+  key: string;
+  digest: string;
+  inboxId?: string;
+}
+
+/** The ordinary chat runner reads messages on startup. Commit its input and
+ * the authenticated HTTP receipt together before broadcasting or scheduling. */
+export function commitWebInputOnce(
+  request: WebInputRequest,
+  chatJid: string,
+  sender: string,
+  receipt: WebInputReceipt,
+  write: () => void,
+):
+  | ({ ok: true } & WebInputReceipt)
+  | { ok: false; status: 409; error: string; code?: 'WEB_INPUT_CHANGED' }
+  | undefined {
+  return db.transaction(() => {
+    const payload = { digest: request.digest, receipt };
+    const { created, item } = recordChannelInbox({
+      provider: 'web-chat',
+      accountId: sender,
+      externalMessageId: request.key,
+      sourceJid: chatJid,
+      normalizedPayload: payload,
+      now: receipt.timestamp,
+    });
+    if (!created) {
+      const saved = item.normalizedPayload as typeof payload | null;
+      if (
+        item.sourceJid !== chatJid ||
+        saved?.digest !== request.digest ||
+        !saved.receipt ||
+        item.status !== 'processed'
+      ) {
+        return {
+          ok: false as const,
+          status: 409 as const,
+          ...(item.status === 'processed' &&
+          saved?.receipt &&
+          typeof saved.digest === 'string' &&
+          saved.digest !== request.digest
+            ? { code: 'WEB_INPUT_CHANGED' as const }
+            : {}),
+          error: '该请求标识已处理，参数不同或回执已过期。',
+        };
+      }
+      return { ok: true as const, ...saved.receipt };
+    }
+    write();
+    if (!transitionChannelInbox(item.id, 'received', 'processed'))
+      throw new Error('Chat receipt could not be committed');
+    request.inboxId = item.id;
+    return undefined;
+  })();
+}
+
+export function finalizeWebInputReceipt(
+  request: WebInputRequest,
+  receipt: WebInputReceipt,
+): void {
+  if (request.inboxId)
+    transitionChannelInbox(request.inboxId, 'processed', 'processed', {
+      normalizedPayload: { digest: request.digest, receipt },
+    });
 }
 
 /** Commit an answer and its optional local projection in the same transaction.
@@ -4428,8 +4531,8 @@ export function createTask(task: CreateTaskInput): void {
   const updatedAt = task.updated_at ?? task.created_at;
   db.prepare(
     `
-    INSERT INTO scheduled_tasks (id, group_folder, chat_jid, prompt, schedule_type, schedule_value, context_mode, execution_type, script_command, execution_mode, next_run, status, created_at, created_by, notify_channels, revision, updated_at, deleted_at, delivery_route_jid)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO scheduled_tasks (id, group_folder, chat_jid, prompt, schedule_type, schedule_value, context_mode, execution_type, script_command, execution_mode, next_run, status, created_at, created_by, notify_channels, revision, updated_at, deleted_at, delivery_route_jid, schedule_timezone)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `,
   ).run(
     task.id,
@@ -4455,6 +4558,7 @@ export function createTask(task: CreateTaskInput): void {
     // Fall back to chat_jid so a caller that has no concrete route still records
     // an explicit binding rather than leaving execution to re-derive one.
     task.delivery_route_jid ?? task.chat_jid,
+    task.schedule_timezone ?? null,
   );
 }
 
@@ -4497,7 +4601,7 @@ export function getTaskById(id: string): ScheduledTask | undefined {
 export function getTasksForGroup(groupFolder: string): ScheduledTask[] {
   return db
     .prepare(
-      'SELECT * FROM scheduled_tasks WHERE group_folder = ? AND deleted_at IS NULL ORDER BY created_at DESC',
+      "SELECT * FROM scheduled_tasks WHERE id NOT GLOB 'builtin-*' AND execution_type IS NOT 'builtin' AND group_folder = ? AND deleted_at IS NULL ORDER BY created_at DESC",
     )
     .all(groupFolder)
     .map(mapTaskRow);
@@ -4506,7 +4610,7 @@ export function getTasksForGroup(groupFolder: string): ScheduledTask[] {
 export function getAllTasks(): ScheduledTask[] {
   return db
     .prepare(
-      'SELECT * FROM scheduled_tasks WHERE deleted_at IS NULL ORDER BY created_at DESC',
+      "SELECT * FROM scheduled_tasks WHERE id NOT GLOB 'builtin-*' AND execution_type IS NOT 'builtin' AND deleted_at IS NULL ORDER BY created_at DESC",
     )
     .all()
     .map(mapTaskRow);
@@ -4515,10 +4619,98 @@ export function getAllTasks(): ScheduledTask[] {
 export function getDeletedTasks(): ScheduledTask[] {
   return db
     .prepare(
-      'SELECT * FROM scheduled_tasks WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC',
+      "SELECT * FROM scheduled_tasks WHERE id NOT GLOB 'builtin-*' AND execution_type IS NOT 'builtin' AND deleted_at IS NOT NULL ORDER BY deleted_at DESC",
     )
     .all()
     .map(mapTaskRow);
+}
+
+/** Include unattributed legacy tasks only when their target is this user's private home. */
+export function getPersonalBriefingTasks(owner: string): ScheduledTask[] {
+  return db
+    .prepare(
+      `
+    SELECT t.* FROM scheduled_tasks t
+    JOIN registered_groups g ON g.jid=t.chat_jid AND g.folder=t.group_folder
+    WHERE t.execution_type IS NOT 'builtin'
+      AND (t.created_by=? OR (t.created_by IS NULL AND g.is_home=1 AND g.created_by=?))
+  `,
+    )
+    .all(owner, owner)
+    .map(mapTaskRow);
+}
+
+export type BriefingRun = {
+  task_id: string;
+  started_at: string;
+  completed_at: string;
+  status: 'success' | 'failed' | 'cancelled' | 'delivered' | 'missed';
+  excerpt: string | null;
+};
+
+/** Latest completion per task from both generations. Never fetch unbounded result bodies. */
+export function getLatestBriefingRuns(
+  taskIds: string[],
+  since: string,
+  through: string,
+): BriefingRun[] {
+  if (!taskIds.length) return [];
+  const ids = JSON.stringify(taskIds);
+  const durable = db
+    .prepare(
+      `
+    WITH ranked AS (
+      SELECT r.id, r.task_id, ROW_NUMBER() OVER (
+        PARTITION BY r.task_id ORDER BY r.completed_at DESC, r.id DESC
+      ) AS position
+      FROM json_each(?) v CROSS JOIN task_runs r ON r.task_id=v.value
+      WHERE r.completed_at BETWEEN ? AND ?
+        AND r.status IN ('success','failed','cancelled','delivered','missed')
+    )
+    SELECT r.task_id, COALESCE(r.started_at,r.created_at) AS started_at, r.completed_at,
+      r.status, SUBSTR(COALESCE(r.error,r.result),1,160) AS excerpt
+    FROM ranked JOIN task_runs r ON r.id=ranked.id WHERE ranked.position=1
+  `,
+    )
+    .all(ids, since, through) as BriefingRun[];
+  const legacy = db
+    .prepare(
+      `
+    WITH completions AS (
+      SELECT l.id, l.task_id,
+        strftime('%Y-%m-%dT%H:%M:%fZ',l.run_at,printf('%+.3f seconds',l.duration_ms/1000.0)) AS ended
+      FROM json_each(?) v CROSS JOIN task_run_logs l ON l.task_id=v.value
+      WHERE l.run_at <= ? AND l.status IN ('success','error','queued')
+    ), ranked AS (
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY ended DESC, id DESC) AS position
+      FROM completions WHERE ended BETWEEN ? AND ?
+    )
+    SELECT l.task_id, l.run_at AS started_at, ranked.ended AS completed_at,
+      CASE l.status WHEN 'error' THEN 'failed' WHEN 'queued' THEN 'delivered' ELSE 'success' END AS status,
+      SUBSTR(COALESCE(l.error,l.result),1,160) AS excerpt
+    FROM ranked JOIN task_run_logs l ON l.id=ranked.id WHERE ranked.position=1
+  `,
+    )
+    .all(ids, through, since, through) as BriefingRun[];
+  const latest = new Map(durable.map((row) => [row.task_id, row]));
+  for (const row of legacy) {
+    const current = latest.get(row.task_id);
+    // The old log mirrors a durable execution a few milliseconds later.
+    // A cancelled worker may close its mirror with an error after the fence.
+    const mirror =
+      current &&
+      (current.status === row.status ||
+        (current.status === 'cancelled' && row.status === 'failed')) &&
+      Math.abs(Date.parse(row.started_at) - Date.parse(current.started_at)) <=
+        5000;
+    if (!current || (!mirror && row.completed_at > current.completed_at))
+      latest.set(row.task_id, row);
+  }
+  return [...latest.values()].sort(
+    (a, b) =>
+      b.completed_at.localeCompare(a.completed_at) ||
+      a.task_id.localeCompare(b.task_id),
+  );
 }
 
 export interface WorkspaceTaskRebuildPause {
@@ -4546,7 +4738,7 @@ export function pauseWorkspaceTasksForRebuild(
       const tasks = db
         .prepare(
           `SELECT * FROM scheduled_tasks
-           WHERE group_folder = ? AND deleted_at IS NULL
+           WHERE group_folder = ? AND deleted_at IS NULL AND execution_type IS NOT 'builtin'
            ORDER BY id`,
         )
         .all(groupFolder)
@@ -4642,11 +4834,13 @@ export function updateTask(
       | 'prompt'
       | 'schedule_type'
       | 'schedule_value'
+      | 'schedule_timezone'
       | 'context_mode'
       | 'execution_type'
       | 'execution_mode'
       | 'script_command'
       | 'next_run'
+      | 'last_result'
       | 'status'
       | 'notify_channels'
       | 'chat_jid'
@@ -4670,6 +4864,10 @@ export function updateTask(
     fields.push('schedule_value = ?');
     values.push(updates.schedule_value);
   }
+  if (updates.schedule_timezone !== undefined) {
+    fields.push('schedule_timezone = ?');
+    values.push(updates.schedule_timezone);
+  }
   if (updates.context_mode !== undefined) {
     fields.push('context_mode = ?');
     values.push(updates.context_mode);
@@ -4692,6 +4890,10 @@ export function updateTask(
             'scheduled_tasks.script_command',
           ),
     );
+  }
+  if (updates.last_result !== undefined) {
+    fields.push('last_result = ?');
+    values.push(updates.last_result);
   }
   if (updates.next_run !== undefined) {
     fields.push('next_run = ?');
@@ -4773,10 +4975,14 @@ export function updateTaskWithRevision(
   };
   if (updates.prompt !== undefined)
     pushText('prompt', toUtf8String(updates.prompt, 'scheduled_tasks.prompt'));
+  if (updates.last_result !== undefined)
+    pushText('last_result', updates.last_result);
   if (updates.schedule_type !== undefined)
     pushText('schedule_type', updates.schedule_type);
   if (updates.schedule_value !== undefined)
     pushText('schedule_value', updates.schedule_value);
+  if (updates.schedule_timezone !== undefined)
+    pushText('schedule_timezone', updates.schedule_timezone);
   if (updates.context_mode !== undefined)
     pushText('context_mode', updates.context_mode);
   if (updates.execution_type !== undefined)
@@ -5161,6 +5367,9 @@ function taskDefinitionSnapshot(
   task: ScheduledTask,
 ): TaskRunDefinitionSnapshot {
   return {
+    ...(task.schedule_timezone
+      ? { schedule_timezone: task.schedule_timezone }
+      : {}),
     prompt: task.prompt,
     group_folder: task.group_folder,
     chat_jid: task.chat_jid,
@@ -5380,6 +5589,13 @@ export function materializeTaskOccurrence(
       .prepare('SELECT * FROM task_runs WHERE occurrence_key = ?')
       .get(occurrenceKey) as TaskRunRow | undefined;
     if (existing) {
+      // A subscription may be edited back to an already-processed local slot.
+      // Advance its cursor even though this occurrence already has a receipt.
+      if (task.execution_type === 'builtin') {
+        db.prepare(
+          'UPDATE scheduled_tasks SET next_run=? WHERE id=? AND next_run=?',
+        ).run(input.nextRun, task.id, input.scheduledFor);
+      }
       return {
         created: false,
         reason: 'duplicate' as const,
@@ -7869,6 +8085,64 @@ export function setRouterState(key: string, value: string): void {
   ).run(key, value);
 }
 
+const mailReceiptPrefix = (owner: string) =>
+  'personal-mail-draft:' + Buffer.from(owner).toString('hex') + ':';
+export const mailDraftReceiptKey = (owner: string, source: string) =>
+  mailReceiptPrefix(owner) + source;
+function clearMailReceipts(owner: string) {
+  const prefix = mailReceiptPrefix(owner);
+  db.prepare('DELETE FROM router_state WHERE key >= ? AND key < ?').run(
+    prefix,
+    prefix + '~',
+  );
+}
+export function replacePersonalInbox(
+  ownerId: string,
+  expected: string | undefined,
+  next: string,
+  clearReceipts = false,
+): boolean {
+  const key = personalInboxKey(ownerId);
+  return db
+    .transaction(() => {
+      const ok =
+        expected === undefined
+          ? claimRouterStateOnce(key, next)
+          : db
+              .prepare(
+                'UPDATE router_state SET value=? WHERE key=? AND value=?',
+              )
+              .run(next, key, expected).changes === 1;
+      if (ok && clearReceipts) clearMailReceipts(ownerId);
+      return ok;
+    })
+    .immediate();
+}
+// The receipt and the exact encrypted account/grant are checked under the same write lock.
+export function replaceMailDraftReceipt(
+  owner: string,
+  account: string,
+  source: string,
+  previous: string | undefined,
+  next?: string,
+) {
+  const key = mailDraftReceiptKey(owner, source);
+  return db
+    .transaction(() => {
+      if (
+        getRouterState(personalInboxKey(owner)) !== account ||
+        getRouterState(key) !== previous
+      )
+        return false;
+      if (next === undefined) deleteRouterState(key);
+      else setRouterState(key, next);
+      return true;
+    })
+    .immediate();
+}
+
+export const personalInboxKey = (ownerId: string) => 'personal_imap:' + ownerId;
+
 /** First writer wins. Used so a durable notice is not sent again after retry. */
 export function claimRouterStateOnce(key: string, value: string): boolean {
   return (
@@ -9078,6 +9352,47 @@ export function createAgentProfile(input: {
   return getAgentProfile(id)!;
 }
 
+// Keep ordinary profile UUIDs compatible with group membership and every existing profile consumer.
+export function importDotTemplate(ownerUserId: string, role: TemplateRole) {
+  // The strict parser supplies a canonical property order independent of the JSON file's layout.
+  const fingerprint = crypto
+    .createHash('sha256')
+    .update(JSON.stringify([ownerUserId, role]))
+    .digest('hex');
+  const receiptKey = 'dot-template:receipt:' + fingerprint;
+  return db
+    .transaction(() => {
+      const prior = getRouterState(receiptKey);
+      const active = prior && getAgentProfileForUser(prior, ownerUserId);
+      if (active) return { profile: active, replayed: true };
+      const profile = createAgentProfile({
+        ownerUserId,
+        name: role.name,
+        identityPrompt: role.identity_prompt,
+        soulPrompt: role.soul_prompt,
+        agentsPrompt: role.agents_prompt,
+        toolsPrompt: role.tools_prompt,
+        promptMode: 'append',
+        avatarEmoji: role.avatar_emoji,
+        avatarShape: role.avatar_shape,
+        avatarColor: role.avatar_color,
+        runtimePolicy: {
+          context: { source: 'managed' },
+          skills: {
+            mode: 'disabled',
+            ids: [],
+            host: { mode: 'disabled', ids: [] },
+          },
+          mcp: { mode: 'disabled', ids: [] },
+        },
+      });
+      setRouterState(receiptKey, profile.id);
+      setRouterState('dot-template:profile:' + profile.id, receiptKey);
+      return { profile, replayed: false };
+    })
+    .immediate();
+}
+
 /** One receipt commits the new identity and its first private workspace together. */
 export function createQuickBotWithWorkspace(input: {
   ownerUserId: string;
@@ -9309,9 +9624,19 @@ export function archiveAgentProfile(
   const count = countWorkspaceAgentProfileMappings(profileId);
   if (count > 0) return 'has_workspaces';
   if (countAgentChannelMountsForProfile(profileId) > 0) return 'has_mounts';
-  db.prepare(
-    "UPDATE agent_profiles SET status = 'archived', updated_at = ? WHERE id = ? AND owner_user_id = ?",
-  ).run(new Date().toISOString(), profileId, ownerUserId);
+  db.transaction(() => {
+    db.prepare(
+      "UPDATE agent_profiles SET status = 'archived', updated_at = ? WHERE id = ? AND owner_user_id = ?",
+    ).run(new Date().toISOString(), profileId, ownerUserId);
+    const profileKey = 'dot-template:profile:' + profileId;
+    const receiptKey = getRouterState(profileKey);
+    if (receiptKey) {
+      // Release only this profile's import receipt so a later explicit import can create a fresh Dot.
+      if (getRouterState(receiptKey) === profileId)
+        deleteRouterState(receiptKey);
+      deleteRouterState(profileKey);
+    }
+  }).immediate();
   return 'ok';
 }
 
@@ -10647,6 +10972,13 @@ export function setRegisteredGroup(jid: string, group: RegisteredGroup): void {
 
   db.transaction(() => {
     const existing = getRegisteredGroup(jid);
+    if (
+      existing &&
+      (existing.created_by !== group.created_by ||
+        existing.folder !== group.folder)
+    ) {
+      revokeBuiltinChat(jid, existing.created_by);
+    }
     db.prepare(
       `INSERT INTO registered_groups (jid, name, folder, added_at, avatar_url, container_config, execution_mode, custom_cwd, init_source_path, init_git_url, created_by, channel_account_id, is_home, selected_skills, target_agent_id, target_main_jid, reply_policy, require_mention, activation_mode, audience_mode, owner_im_id, owner_claim_source, mcp_mode, selected_mcps, conversation_source, conversation_nav_mode, binding_mode, native_context_type, feishu_chat_mode, feishu_group_message_type, sender_allowlist)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -10754,6 +11086,7 @@ export function updateRegisteredGroupAvatar(
 export function deleteRegisteredGroup(jid: string): void {
   db.transaction(() => {
     const existing = getRegisteredGroup(jid);
+    revokeBuiltinChat(jid, existing?.created_by);
     deleteChannelMount(jid);
     db.prepare('DELETE FROM registered_groups WHERE jid = ?').run(jid);
     if (jid.startsWith('web:')) {
@@ -10911,6 +11244,7 @@ function forceRuntimesToHostForFolderQuery(
       `SELECT id, group_folder
        FROM scheduled_tasks
        WHERE group_folder IN (${folderQuery})
+         AND execution_type IS NOT 'builtin'
          AND COALESCE(execution_mode, 'container') <> 'host'
        ORDER BY id`,
     )
@@ -10937,6 +11271,7 @@ function forceRuntimesToHostForFolderQuery(
            revision = revision + 1,
            updated_at = ?
        WHERE group_folder IN (${folderQuery})
+         AND execution_type IS NOT 'builtin'
          AND COALESCE(execution_mode, 'container') <> 'host'`,
     ).run(new Date().toISOString(), ...params);
   }
@@ -11536,6 +11871,9 @@ export function rebuildWorkspacePersistentState(input: {
         );
       }
 
+      for (const jid of workspaceJids) {
+        revokeBuiltinChat(jid, getRegisteredGroup(jid)?.created_by);
+      }
       const recycledTaskIds = (
         db
           .prepare(
@@ -11710,6 +12048,7 @@ export function deleteGroupData(
   } = {},
 ): void {
   const tx = db.transaction(() => {
+    revokeBuiltinChat(jid, getRegisteredGroup(jid)?.created_by);
     const legacyMainJid = `web:${folder}`;
     for (const update of options.channelUpdates ?? []) {
       setRegisteredGroup(update.jid, update.group);
@@ -11819,6 +12158,179 @@ export function unpinGroup(userId: string, jid: string): void {
 
 // --- Web API accessors ---
 
+// Only small, bounded headers cross into JS while browsing a page of image records.
+const libraryImageHeaders = `(SELECT json_group_array(json_object(
+  'index', e.key, 'prefix', substr(json_extract(e.value,'$.data'),1,512), 'name', substr(json_extract(e.value,'$.name'),1,256)
+)) FROM json_each(CASE WHEN json_valid(attachments) THEN attachments ELSE '[]' END) e
+WHERE e.type='object' AND typeof(e.key)='integer' AND coalesce(json_extract(e.value,'$.type'),'image')='image'
+  AND json_type(e.value,'$.data')='text')`;
+
+export function getLibrarySource(jid: string, id: string) {
+  return db
+    .prepare(
+      `SELECT id,chat_jid,timestamp,sender,sender_name,CAST(content AS TEXT) AS content,
+    is_from_me,delivery_status,source_kind FROM messages WHERE chat_jid=? AND id=?`,
+    )
+    .get(jid, id) as SearchHistoryRow | undefined;
+}
+
+export function getLibraryNeighbours(jid: string, id: string) {
+  const anchor = db
+    .prepare('SELECT rowid,timestamp FROM messages WHERE chat_jid=? AND id=?')
+    .get(jid, id) as { rowid: number; timestamp: string } | undefined;
+  if (!anchor) return { older: [], newer: [] };
+  const adjacent = (direction: 'older' | 'newer') => {
+    const order = direction === 'older' ? 'DESC' : 'ASC',
+      cmp = direction === 'older' ? '<' : '>';
+    return db
+      .prepare(
+        `SELECT id,chat_jid,timestamp,sender,sender_name,CAST(content AS TEXT) AS content,
+      is_from_me,delivery_status,source_kind FROM messages
+      WHERE chat_jid=? AND (timestamp,rowid) ${cmp} (?,?) ORDER BY timestamp ${order},rowid ${order} LIMIT 8`,
+      )
+      .all(jid, anchor.timestamp, anchor.rowid) as SearchHistoryRow[];
+  };
+  return { older: adjacent('older'), newer: adjacent('newer') };
+}
+
+export function getLibraryImageData(jid: string, id: string, index: number) {
+  const row = db
+    .prepare(
+      `SELECT json_extract(attachments,?||'.data') AS data
+    FROM messages WHERE chat_jid=? AND id=? AND json_valid(attachments)
+      AND coalesce(json_extract(attachments,?||'.type'),'image')='image'`,
+    )
+    .get('$[' + index + ']', jid, id, '$[' + index + ']') as
+    | { data: unknown }
+    | undefined;
+  return typeof row?.data === 'string' ? row.data : null;
+}
+
+export function getActionMessage(chatJid: string, id: string) {
+  return db
+    .prepare(
+      `SELECT id, chat_jid, timestamp, sender, sender_name,
+    CAST(content AS TEXT) AS content, is_from_me, delivery_status, source_kind FROM messages
+    WHERE chat_jid=? AND id=? AND length(CAST(content AS BLOB)) <= 65536`,
+    )
+    .get(chatJid, id) as SearchHistoryRow | undefined;
+}
+
+export interface ChatActionSource {
+  chatJid: string;
+  messageId: string;
+  line: number;
+  hash: string;
+}
+export function getChatActionSource(taskId: string, ownerId: string) {
+  return db
+    .prepare(
+      `SELECT chat_jid AS chatJid, message_id AS messageId,
+    line_index AS line, line_hash AS hash FROM chat_action_sources WHERE task_id=? AND owner_id=?`,
+    )
+    .get(taskId, ownerId) as ChatActionSource | undefined;
+}
+
+export function createChatActionTask(
+  task: CreateTaskInput & { created_by: string },
+  source: ChatActionSource,
+  verify: (existing: ScheduledTask | undefined) => boolean,
+): 'created' | 'existing' | 'unavailable' | 'deleted' | 'past' {
+  return db
+    .transaction(() => {
+      const existing = getTaskById(task.id);
+      if (!verify(existing)) return 'unavailable' as const;
+      if (existing) {
+        if (
+          existing.created_by !== task.created_by ||
+          !getChatActionSource(task.id, task.created_by)
+        )
+          return 'unavailable' as const;
+        return existing.deleted_at
+          ? ('deleted' as const)
+          : ('existing' as const);
+      }
+      if (!task.next_run || !(Date.parse(task.next_run) > Date.now()))
+        return 'past' as const;
+      createTask(task);
+      db.prepare(
+        `INSERT INTO chat_action_sources(task_id, owner_id, chat_jid, message_id, line_index, line_hash)
+      VALUES(?,?,?,?,?,?)`,
+      ).run(
+        task.id,
+        task.created_by,
+        source.chatJid,
+        source.messageId,
+        source.line,
+        source.hash,
+      );
+      return 'created' as const;
+    })
+    .immediate();
+}
+
+/** Limit the indexed scan on each authorised channel before merging a Home
+ * transcript. Fetch bodies only for the resulting window, never attachments. */
+export function getHistorySearchWindow(
+  chatJids: string[],
+  cursor?: { chatJid: string; id: string },
+  options?: { size: number; imageHeaders?: boolean },
+) {
+  const size = options?.size ?? 100;
+  type Key = { rowid: number; timestamp: string };
+  const before =
+    cursor && chatJids.includes(cursor.chatJid)
+      ? (db
+          .prepare(
+            'SELECT rowid, timestamp FROM messages WHERE chat_jid = ? AND id = ?',
+          )
+          .get(cursor.chatJid, cursor.id) as Key | undefined)
+      : undefined;
+  if (cursor && !before) return null;
+  const keys =
+    db.prepare(`SELECT rowid, timestamp FROM messages WHERE chat_jid = ?
+    ${before ? 'AND (timestamp, rowid) < (?, ?)' : ''} ORDER BY timestamp DESC, rowid DESC LIMIT ?`);
+  const newest = chatJids
+    .flatMap(
+      (jid) =>
+        keys.all(
+          jid,
+          ...(before ? [before.timestamp, before.rowid] : []),
+          size + 1,
+        ) as Key[],
+    )
+    .sort((a, b) =>
+      a.timestamp === b.timestamp
+        ? b.rowid - a.rowid
+        : a.timestamp > b.timestamp
+          ? -1
+          : 1,
+    );
+  const ids = newest.slice(0, size + 1).map((row) => row.rowid);
+  // One row on either edge is context only. Each hit belongs to one page.
+  if (before) ids.unshift(before.rowid);
+  const rows = ids.length
+    ? (db
+        .prepare(
+          `SELECT id, chat_jid, timestamp, sender, sender_name,
+    CAST(content AS TEXT) AS content, is_from_me, delivery_status, source_kind ${options?.imageHeaders ? ', ' + libraryImageHeaders + ' AS image_headers' : ''} FROM messages
+    WHERE rowid IN (${ids.map(() => '?').join(',')}) ORDER BY timestamp DESC, rowid DESC`,
+        )
+        .all(...ids) as SearchHistoryRow[])
+    : [];
+  const start = before ? 1 : 0;
+  const last = rows[start + size - 1];
+  return {
+    rows,
+    start,
+    end: start + size,
+    next:
+      newest.length > size && last
+        ? { chatJid: last.chat_jid, id: last.id }
+        : null,
+  };
+}
+
 /**
  * Get paginated messages for a chat, cursor-based pagination.
  * Returns messages in descending timestamp order (newest first).
@@ -11854,6 +12366,50 @@ export function getMessagesPage(
   >;
 
   return rows.map((row) => normalizeMessageRow(row));
+}
+
+/**
+ * Find the completed reply to one acknowledged input in the given conversation.
+ * Both runtimes keep the input ID, either in the final ID or its turn reference.
+ */
+export function getConversationFinalReply(
+  chatJid: string,
+  messageId: string,
+): { id: string; content: string } | null {
+  const row = db
+    .prepare(
+      `
+    SELECT answer.id, answer.content
+    FROM messages AS input JOIN messages AS answer
+      ON answer.chat_jid = input.chat_jid AND answer.timestamp >= input.timestamp
+    WHERE input.chat_jid = ? AND input.id = ? AND input.is_from_me = 0
+      AND answer.is_from_me = 1 AND answer.sender <> '__system__' AND trim(answer.content) <> ''
+      AND ((answer.id = 'durable-answer:' || input.id AND answer.sender = 'pi-durable')
+        OR (answer.turn_id IN (input.id, input.turn_id) AND answer.source_kind = 'sdk_final'
+          AND answer.finalization_reason = 'completed'))
+    ORDER BY answer.timestamp DESC, answer.id DESC LIMIT 1
+  `,
+    )
+    .get(chatJid, messageId) as { id: string; content: string } | undefined;
+  return row ?? null;
+}
+
+/** A warm runner assigns a new turn ID to its admitted input batch. Save the
+ * host's exact source IDs alongside the answer, including after a restart. */
+export function commitConversationAnswer(
+  chatJid: string,
+  turnId: string,
+  inputIds: readonly string[] | undefined,
+  writeAnswer: () => string,
+): string {
+  if (!inputIds?.length) return writeAnswer();
+  return db.transaction(() => {
+    const link = db.prepare(
+      'UPDATE messages SET turn_id = ? WHERE chat_jid = ? AND id = ? AND is_from_me = 0',
+    );
+    for (const id of inputIds) link.run(turnId, chatJid, id);
+    return writeAnswer();
+  })();
 }
 
 /**
@@ -12559,6 +13115,8 @@ export function updateUserFieldsAndForceRuntimesToHost(
 export function deleteUser(id: string): void {
   const now = new Date().toISOString();
   const tx = db.transaction((userId: string) => {
+    deleteRouterState(personalInboxKey(userId));
+    clearMailReceipts(userId);
     db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
     db.prepare(
       `UPDATE users
@@ -14817,6 +15375,7 @@ export function closeDatabase(): void {
   bindChannelReliabilityDatabase(null);
   bindWorkspaceMemoryDatabase(null);
   bindOwnerProfileDatabase(null);
+  bindBuiltinTaskDatabase(null);
   bindPersonalGoalDatabase(null);
   bindGithubTriggerDatabase(null);
   bindPersonalMemoryDatabase(null);
@@ -14826,6 +15385,7 @@ export function closeDatabase(): void {
   bindGroupDiscussionDatabase(null);
   bindProductRuntimeDatabase(null);
   bindMessageFeedbackDatabase(null);
+  bindWebPushDatabase(null);
   bindApprovalDatabase(null);
   if (db) {
     db.close();

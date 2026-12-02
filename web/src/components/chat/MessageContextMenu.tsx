@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Copy,
+  Reply,
+  ListChecks,
   FileText,
   ImageDown,
   Trash2,
@@ -17,9 +19,11 @@ interface MessageContextMenuProps {
   content: string;
   position: { x: number; y: number };
   onClose: () => void;
+  onQuote?: () => void;
   chatJid?: string;
   messageId?: string;
   onShareImage?: () => void;
+  onActionItems?: () => void;
   onDetails?: () => void;
   allowFeedback?: boolean;
 }
@@ -28,9 +32,11 @@ export function MessageContextMenu({
   content,
   position,
   onClose,
+  onQuote,
   chatJid,
   messageId,
   onShareImage,
+  onActionItems,
   onDetails,
   allowFeedback,
 }: MessageContextMenuProps) {
@@ -139,6 +145,19 @@ export function MessageContextMenu({
         style={{ left: position.x, top: position.y }}
         onClick={(e) => e.stopPropagation()}
       >
+        {onQuote && (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onQuote();
+            }}
+            className="flex min-h-11 w-full items-center gap-3 px-4 text-sm hover:bg-muted"
+          >
+            <Reply className="size-4" aria-hidden="true" />
+            引用回复
+          </button>
+        )}
         {feedbackPath && (
           <>
             <button
@@ -159,6 +178,19 @@ export function MessageContextMenu({
             </button>
             <div className="mx-3 my-0.5 border-t border-border" />
           </>
+        )}
+        {onActionItems && (
+          <button
+            type="button"
+            className="flex min-h-11 w-full items-center gap-3 px-4 text-sm hover:bg-muted"
+            onClick={() => {
+              onClose();
+              onActionItems();
+            }}
+          >
+            <ListChecks className="h-4 w-4" />
+            提取行动项
+          </button>
         )}
         {onDetails && (
           <button

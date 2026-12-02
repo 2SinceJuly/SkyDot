@@ -424,11 +424,13 @@ export function formatLocalNow(d: Date = new Date()): string {
  * 把一个 UTC ISO 串（如存储层的 next_run）转成本地时区的可读串，供回执/列表展示。
  * 形如：2026-06-12 10:50:00 (+08:00)。空/非法输入分别返回 'N/A' / 原样。
  */
-export function formatIsoLocal(iso: string | null | undefined): string {
+export function formatIsoLocal(
+  iso: string | null | undefined,
+  tz = currentTimeZone(),
+): string {
   if (!iso) return 'N/A';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  const tz = currentTimeZone();
   const { date, time, offset } = localDateTimeParts(d, tz);
   return `${date} ${time} (${offset})`;
 }

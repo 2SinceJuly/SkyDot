@@ -1,9 +1,11 @@
+import { stopReadAloud } from '../../lib/read-aloud';
 import { joinsPreviousMessage } from '../../lib/message-grouping';
 import type { BotAvatarState } from '../common/BotAvatar';
 import { BotIdentityAvatar } from '../common/BotIdentityAvatar';
 import {
   useEffect,
   useLayoutEffect,
+  type ReactNode,
   useRef,
   useState,
   useMemo,
@@ -30,6 +32,7 @@ import { resolveSystemMessage } from '../../lib/system-message-registry';
 import {
   getPresentedMessageContent,
   isHeldBackgroundAcknowledgement,
+  type MessageQuote,
 } from '../../lib/message-presentation';
 import {
   getMessageDisplayTimestamp,
@@ -40,6 +43,7 @@ import { useAuthStore } from '../../stores/auth';
 import type { InteractionMode } from '../../types';
 
 interface MessageListProps {
+  children?: ReactNode;
   messages: Message[];
   loading: boolean;
   hasMore: boolean;
@@ -65,6 +69,7 @@ interface MessageListProps {
   interactionMode?: InteractionMode;
   /** Callback to send a message (used for quick prompts in empty state) */
   onSend?: (content: string) => void;
+  onQuote?: (quote: MessageQuote) => void;
 }
 
 type FlatItem =
@@ -90,6 +95,7 @@ const quickPrompts = [
 ];
 
 export function MessageList({
+  children,
   messages,
   loading,
   hasMore,
@@ -108,6 +114,7 @@ export function MessageList({
   agentAvatarShape,
   interactionMode = 'assistant',
   onSend,
+  onQuote,
 }: MessageListProps) {
   const { mode: displayMode } = useDisplayMode();
   const thinkingCache = useChatStore((s) => s.thinkingCache ?? {});
@@ -135,6 +142,14 @@ export function MessageList({
       ),
     [allAgentsForSpawn],
   );
+  const ownerId = useAuthStore((state) => state.user?.id);
+  useLayoutEffect(() => {
+    window.addEventListener('pagehide', stopReadAloud);
+    return () => {
+      window.removeEventListener('pagehide', stopReadAloud);
+      stopReadAloud();
+    };
+  }, [ownerId, groupJid, agentId]);
   const appearance = useAuthStore((state) => state.appearance);
   const agentIdentity = resolveAgentDisplayIdentity({
     agentName,
@@ -697,6 +712,7 @@ export function MessageList({
                   <ErrorBoundary>
                     <MessageBubble
                       message={message}
+                      onQuote={onQuote}
                       showTime={showTime}
                       showAuthor={showAuthor}
                       thinkingContent={thinkingCache[message.id]}
@@ -839,6 +855,7 @@ export function MessageList({
                 interactionMode={interactionMode}
               />
             ))}
+          {children}
         </div>
       </div>
 

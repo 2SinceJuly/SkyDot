@@ -55,9 +55,13 @@ import { botGroupReaders } from './bot-groups/store.js';
 import { subscribeBotGroupUpdates } from './bot-groups/events.js';
 import groupRoutes from './routes/groups.js';
 import memoryRoutes from './routes/memory.js';
+import personalInboxRoutes from './routes/personal-inbox.js';
 import configRoutes, { injectConfigDeps } from './routes/config.js';
 import tasksRoutes from './routes/tasks.js';
+import feedSubscriptionRoutes from './routes/feed-subscriptions.js';
 import goalRoutes from './routes/goals.js';
+import webPushRoutes from './routes/web-push.js';
+import { notifyCompletedDot } from './web-push.js';
 import teamOverviewRoutes from './routes/team-overview.js';
 import githubTriggerRoutes from './routes/github-triggers.js';
 import personalMemoryRoutes from './routes/personal-memory.js';
@@ -75,6 +79,7 @@ import agentRoutes from './routes/agents.js';
 import mcpServersRoutes from './routes/mcp-servers.js';
 import pluginsRoutes from './routes/plugins.js';
 import workspaceConfigRoutes from './routes/workspace-config.js';
+import dictationRoutes from './routes/dictation.js';
 import agentProfileRoutes from './routes/agent-profiles.js';
 import workspaceRoutes from './routes/workspaces.js';
 import { usage as usageRoutes } from './routes/usage.js';
@@ -95,6 +100,9 @@ import {
   getChannelMount,
   getJidsByFolder,
   storeMessageDirect,
+  commitWebInputOnce,
+  finalizeWebInputReceipt,
+  type WebInputRequest,
   deleteUserSession,
   updateSessionLastActive,
   getAgent,
@@ -288,9 +296,13 @@ app.route('/api/bot-groups', botGroupRoutes);
 app.route('/api/groups', groupRoutes);
 app.route('/api/groups', fileRoutes); // File routes also under /api/groups
 app.route('/api/memory', memoryRoutes);
+app.route('/api/dictation', dictationRoutes);
+app.route('/api/personal-inbox', personalInboxRoutes);
 app.route('/api/config', configRoutes);
 app.route('/api/tasks', tasksRoutes);
+app.route('/api/feed-subscriptions', feedSubscriptionRoutes);
 app.route('/api/goals', goalRoutes);
+app.route('/api/web-push', webPushRoutes);
 app.route('/api/team-overview', teamOverviewRoutes);
 app.route('/api/github-goals', githubTriggerRoutes);
 app.route('/api/personal-memory', personalMemoryRoutes);
@@ -531,35 +543,67 @@ app.post('/api/messages', authMiddleware, async (c) => {
     }
   }
 
-  if (agentId) {
-    const result = await handleAgentConversationMessage(
-      chatJid,
-      agentId,
-      content.trim(),
-      authUser.id,
-      authUser.display_name || authUser.username,
-      attachments,
-      followUpBehavior,
+  const requestKey =
+    validation.data.requestId ?? c.req.header('Idempotency-Key')?.trim();
+  if (requestKey !== undefined && (!requestKey || requestKey.length > 128))
+    return c.json({ error: 'Invalid request identifier' }, 400);
+  const request: WebInputRequest | undefined = requestKey
+    ? {
+        key: requestKey,
+        digest: crypto
+          .createHash('sha256')
+          .update(
+            JSON.stringify([
+              chatJid,
+              agentId ?? null,
+              validation.data.expectedAgentProfileId ?? null,
+              content.trim(),
+              attachments ?? [],
+              followUpBehavior,
+            ]),
+          )
+          .digest('hex'),
+      }
+    : undefined;
+  const result = agentId
+    ? await handleAgentConversationMessage(
+        chatJid,
+        agentId,
+        content.trim(),
+        authUser.id,
+        authUser.display_name || authUser.username,
+        attachments,
+        followUpBehavior,
+        request,
+      )
+    : await handleWebUserMessage(
+        chatJid,
+        content.trim(),
+        attachments,
+        authUser.id,
+        authUser.display_name || authUser.username,
+        followUpBehavior,
+        request,
+      );
+  if (!result.ok)
+    return c.json(
+      {
+        error: result.error,
+        ...('code' in result ? { code: result.code } : {}),
+      },
+      result.status,
     );
-    if (!result.ok) return c.json({ error: result.error }, result.status);
-    return c.json({ success: true, ...result });
-  }
-
-  const result = await handleWebUserMessage(
-    chatJid,
-    content.trim(),
-    attachments,
-    authUser.id,
-    authUser.display_name || authUser.username,
-    followUpBehavior,
-  );
-  if (!result.ok) return c.json({ error: result.error }, result.status);
-  return c.json({
-    success: true,
+  const receipt = {
     messageId: result.messageId,
     timestamp: result.timestamp,
     disposition: result.disposition,
     runId: result.runId,
+  };
+  if (request?.inboxId) finalizeWebInputReceipt(request, receipt);
+  return c.json({
+    success: true,
+    ...(agentId ? { ok: true } : {}),
+    ...receipt,
   });
 });
 
@@ -676,6 +720,69 @@ app.post('/api/follow-ups/:messageId/action', authMiddleware, async (c) => {
 
 // --- handleWebUserMessage ---
 
+function persistChatInput(input: {
+  request?: WebInputRequest;
+  chatJid: string;
+  messageId: string;
+  timestamp: string;
+  userId: string;
+  displayName: string;
+  content: string;
+  attachments?: string;
+  followUpBehavior: FollowUpMode;
+  activeRunId: string | null;
+}) {
+  const {
+    request,
+    chatJid,
+    messageId,
+    timestamp,
+    userId,
+    displayName,
+    content,
+    attachments,
+    followUpBehavior,
+    activeRunId,
+  } = input;
+  const write = () =>
+    storeMessageDirect(
+      messageId,
+      chatJid,
+      userId,
+      displayName,
+      content,
+      timestamp,
+      false,
+      {
+        attachments,
+        meta: activeRunId
+          ? {
+              deliveryMode: followUpBehavior,
+              deliveryStatus: 'queued',
+              deliveryRunId: activeRunId,
+              deliveryUpdatedAt: timestamp,
+            }
+          : undefined,
+      },
+    );
+  if (!request) {
+    write();
+    return;
+  }
+  return commitWebInputOnce(
+    request,
+    chatJid,
+    userId,
+    {
+      messageId,
+      timestamp,
+      disposition: activeRunId ? 'queued' : 'started',
+      runId: activeRunId ?? undefined,
+    },
+    write,
+  );
+}
+
 async function handleWebUserMessage(
   chatJid: string,
   content: string,
@@ -683,6 +790,7 @@ async function handleWebUserMessage(
   userId = 'web-user',
   displayName = 'Web',
   followUpBehavior: FollowUpMode = 'queue',
+  request?: WebInputRequest,
 ): Promise<
   | {
       ok: true;
@@ -693,7 +801,7 @@ async function handleWebUserMessage(
     }
   | {
       ok: false;
-      status: 404 | 500;
+      status: 404 | 409 | 500;
       error: string;
     }
 > {
@@ -739,26 +847,19 @@ async function handleWebUserMessage(
   // early and injected into Claude as a best-effort queued_command attachment.
   const queueForLater = !!activeRunId;
   const deliveryStatus = activeRunId ? 'queued' : null;
-  storeMessageDirect(
+  const replay = persistChatInput({
+    request,
+    chatJid: chatJid,
     messageId,
-    chatJid,
+    timestamp,
     userId,
     displayName,
     content,
-    timestamp,
-    false,
-    {
-      attachments: attachmentsStr,
-      meta: activeRunId
-        ? {
-            deliveryMode: effectiveFollowUpBehavior,
-            deliveryStatus,
-            deliveryRunId: activeRunId,
-            deliveryUpdatedAt: timestamp,
-          }
-        : undefined,
-    },
-  );
+    attachments: attachmentsStr,
+    followUpBehavior,
+    activeRunId,
+  });
+  if (replay) return replay;
 
   broadcastNewMessage(chatJid, {
     id: messageId,
@@ -1080,6 +1181,7 @@ async function handleAgentConversationMessage(
   displayName: string,
   attachments?: Array<{ type: 'image'; data: string; mimeType?: string }>,
   followUpBehavior: FollowUpMode = 'queue',
+  request?: WebInputRequest,
 ): Promise<
   | {
       ok: true;
@@ -1088,7 +1190,7 @@ async function handleAgentConversationMessage(
       disposition: 'started' | 'queued' | 'steered';
       runId?: string;
     }
-  | { ok: false; status: 404 | 500; error: string }
+  | { ok: false; status: 404 | 409 | 500; error: string }
 > {
   if (!deps) {
     return { ok: false, status: 500, error: 'Server not initialized' };
@@ -1150,26 +1252,19 @@ async function handleAgentConversationMessage(
   const deliveryStatus = activeRunId ? 'queued' : null;
 
   ensureChatExists(virtualChatJid);
-  storeMessageDirect(
+  const replay = persistChatInput({
+    request,
+    chatJid: virtualChatJid,
     messageId,
-    virtualChatJid,
+    timestamp,
     userId,
     displayName,
     content,
-    timestamp,
-    false,
-    {
-      attachments: attachmentsStr,
-      meta: activeRunId
-        ? {
-            deliveryMode: effectiveFollowUpBehavior,
-            deliveryStatus,
-            deliveryRunId: activeRunId,
-            deliveryUpdatedAt: timestamp,
-          }
-        : undefined,
-    },
-  );
+    attachments: attachmentsStr,
+    followUpBehavior,
+    activeRunId,
+  });
+  if (replay) return replay;
   updateAgentContextInfo(agentId, { last_active_at: timestamp });
 
   // Auto-title: show a quick placeholder derived from the first user message.
@@ -1436,6 +1531,12 @@ async function handleAgentConversationMessage(
 
 // --- Static Files ---
 
+// A supported installed app intercepts this navigation in its local share
+// worker. If that worker is unavailable, discard the body and offer recovery.
+app.post('/share-inbox/receive', (c) =>
+  c.redirect('../share?imageError=unavailable', 303),
+);
+
 // @hono/node-server 的 serveStatic 不支持条件请求：带 If-None-Match /
 // If-Modified-Since 也永远返回 200 全量。中间反代若把响应降级为 no-cache
 // （曾在生产实测发生），每次打开就要重下整个前端。这里按文件 stat 生成弱
@@ -1529,6 +1630,7 @@ app.use(
         !p.match(/\.\w+$/) ||
         p === '/index.html' ||
         p === '/sw.js' ||
+        p === '/share-inbox/sw.js' ||
         p === '/registerSW.js' ||
         p === '/manifest.webmanifest'
       ) {
@@ -3287,6 +3389,9 @@ export function broadcastRunFinished(
   const jid = normalizeRuntimeJid(chatJid);
   const allowedUserIds = getGroupAllowedUserIds(baseJid);
   const current = activeLogicalRuns.get(jid);
+
+  if (reason === 'completed')
+    setImmediate(() => void notifyCompletedDot(chatJid, runId));
 
   // Always publish the exact terminal event so clients can fence it. Only
   // mutate server-side projection when it still belongs to this attempt.
