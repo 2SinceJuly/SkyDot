@@ -52,6 +52,7 @@ import {
   getMessagesPage,
   getHistorySearchWindow,
   getMessagesAfter,
+  getConversationFinalReply,
   getLatestMessagePreviewPerChat,
   getMessagesPageMulti,
   getMessagesAfterMulti,
@@ -2409,6 +2410,16 @@ groupRoutes.get('/:jid/messages', authMiddleware, async (c) => {
       next: window.next,
     });
   };
+  const replyTo = c.req.query('replyTo');
+  if (
+    replyTo !== undefined &&
+    (!replyTo || replyTo.length > 180 || !agentIdParam)
+  ) {
+    return c.json(
+      { error: 'A conversation and valid message ID are required' },
+      400,
+    );
+  }
   const limitRaw = parseInt(c.req.query('limit') || '50', 10);
   const limit = Math.min(
     Number.isFinite(limitRaw) ? Math.max(1, limitRaw) : 50,
@@ -2426,6 +2437,8 @@ groupRoutes.get('/:jid/messages', authMiddleware, async (c) => {
     if (c.req.query('library') !== undefined)
       return handleLibraryQuery(c, [virtualJid], jid);
     if (search !== undefined) return searchPage([virtualJid]);
+    if (replyTo)
+      return c.json({ reply: getConversationFinalReply(virtualJid, replyTo) });
     if (after) {
       const messages = attachSessionWorkflowRuns(
         getMessagesAfter(virtualJid, after, limit),

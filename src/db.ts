@@ -12293,6 +12293,50 @@ export function getMessagesPage(
 }
 
 /**
+ * Find the completed reply to one acknowledged input in the given conversation.
+ * Both runtimes keep the input ID, either in the final ID or its turn reference.
+ */
+export function getConversationFinalReply(
+  chatJid: string,
+  messageId: string,
+): { id: string; content: string } | null {
+  const row = db
+    .prepare(
+      `
+    SELECT answer.id, answer.content
+    FROM messages AS input JOIN messages AS answer
+      ON answer.chat_jid = input.chat_jid AND answer.timestamp >= input.timestamp
+    WHERE input.chat_jid = ? AND input.id = ? AND input.is_from_me = 0
+      AND answer.is_from_me = 1 AND answer.sender <> '__system__' AND trim(answer.content) <> ''
+      AND ((answer.id = 'durable-answer:' || input.id AND answer.sender = 'pi-durable')
+        OR (answer.turn_id IN (input.id, input.turn_id) AND answer.source_kind = 'sdk_final'
+          AND answer.finalization_reason = 'completed'))
+    ORDER BY answer.timestamp DESC, answer.id DESC LIMIT 1
+  `,
+    )
+    .get(chatJid, messageId) as { id: string; content: string } | undefined;
+  return row ?? null;
+}
+
+/** A warm runner assigns a new turn ID to its admitted input batch. Save the
+ * host's exact source IDs alongside the answer, including after a restart. */
+export function commitConversationAnswer(
+  chatJid: string,
+  turnId: string,
+  inputIds: readonly string[] | undefined,
+  writeAnswer: () => string,
+): string {
+  if (!inputIds?.length) return writeAnswer();
+  return db.transaction(() => {
+    const link = db.prepare(
+      'UPDATE messages SET turn_id = ? WHERE chat_jid = ? AND id = ? AND is_from_me = 0',
+    );
+    for (const id of inputIds) link.run(turnId, chatJid, id);
+    return writeAnswer();
+  })();
+}
+
+/**
  * Get messages after a given timestamp (for polling new messages).
  * Returns in ASC order (oldest first).
  */
