@@ -112,7 +112,7 @@ test('the installed-app share action reviews, scopes and delivers external text 
     const deepLink = f.origin + '/goals?view=artifacts';
     await page.goto(deepLink);
     await expect(
-      page.getByRole('heading', { name: '我的工作', exact: true }),
+      page.getByRole('heading', { name: '成果库', exact: true }),
     ).toBeVisible();
     await expect(page).toHaveURL(deepLink);
     await page.goto(f.origin + '/share');
