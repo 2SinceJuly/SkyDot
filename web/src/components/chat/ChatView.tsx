@@ -32,6 +32,7 @@ import {
 } from '../../stores/chat';
 import { useAuthStore } from '../../stores/auth';
 import { MessageList } from './MessageList';
+import type { MessageQuote } from '../../lib/message-presentation';
 import { MessageInput } from './MessageInput';
 import { FilePanel } from './FilePanel';
 import { ContainerEnvPanel } from './ContainerEnvPanel';
@@ -454,6 +455,22 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
         }),
     [agents, agentStreaming, agentWaiting],
   );
+  const conversationKey = isConversationTab ? followUpChatJid : groupJid;
+  const [pendingQuote, setPendingQuote] = useState<
+    (MessageQuote & { conversation: string }) | null
+  >(null);
+  const quote =
+    pendingQuote?.conversation === conversationKey ? pendingQuote : null;
+  const selectQuote = useCallback(
+    (selection: MessageQuote) => {
+      setPendingQuote({ ...selection, conversation: conversationKey });
+    },
+    [conversationKey],
+  );
+  const clearQuote = () => {
+    // A late send acknowledgement must not discard a newer selection.
+    setPendingQuote((current) => (current === quote ? null : current));
+  };
   const mainConversationLabel = group?.is_my_home ? '直接对话' : '当前对话';
   const currentContextName =
     activeAgentTab && isConversationTab && activeAgent
@@ -1348,6 +1365,7 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                   agentAvatarColor={group?.agent_profile_avatar_color}
                   agentAvatarShape={group?.agent_profile_avatar_shape}
                   interactionMode={interactionMode}
+                  onQuote={selectQuote}
                   onSend={(content) => {
                     handleActiveAgentSend(content);
                   }}
@@ -1369,6 +1387,8 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                 </MessageList>
                 <ConversationDock>
                   <MessageInput
+                    quote={quote}
+                    onClearQuote={clearQuote}
                     onSend={handleActiveAgentSend}
                     groupJid={groupJid}
                     contextLabel={currentContextName}
@@ -1421,12 +1441,15 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                   agentAvatarColor={group?.agent_profile_avatar_color}
                   agentAvatarShape={group?.agent_profile_avatar_shape}
                   interactionMode={interactionMode}
+                  onQuote={selectQuote}
                   onSend={(content) => handleSend(content)}
                 >
                   <MainComputerApprovals key={groupJid} jid={groupJid} />
                 </MessageList>
                 <ConversationDock>
                   <MessageInput
+                    quote={quote}
+                    onClearQuote={clearQuote}
                     onSend={handleSend}
                     groupJid={groupJid}
                     isRunning={currentContextWaiting}

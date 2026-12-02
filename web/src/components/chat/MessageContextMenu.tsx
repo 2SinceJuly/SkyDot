@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Copy,
+  Reply,
   FileText,
   ImageDown,
   Trash2,
@@ -17,6 +18,7 @@ interface MessageContextMenuProps {
   content: string;
   position: { x: number; y: number };
   onClose: () => void;
+  onQuote?: () => void;
   chatJid?: string;
   messageId?: string;
   onShareImage?: () => void;
@@ -28,6 +30,7 @@ export function MessageContextMenu({
   content,
   position,
   onClose,
+  onQuote,
   chatJid,
   messageId,
   onShareImage,
@@ -139,6 +142,19 @@ export function MessageContextMenu({
         style={{ left: position.x, top: position.y }}
         onClick={(e) => e.stopPropagation()}
       >
+        {onQuote && (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onQuote();
+            }}
+            className="flex min-h-11 w-full items-center gap-3 px-4 text-sm hover:bg-muted"
+          >
+            <Reply className="size-4" aria-hidden="true" />
+            引用回复
+          </button>
+        )}
         {feedbackPath && (
           <>
             <button
