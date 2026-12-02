@@ -16,7 +16,11 @@ const sizes = [48, 72, 96, 128, 144, 152, 192, 384, 512];
 
 async function generateIcons() {
   console.log(`Using source: ${sourcePath}`);
-  const sourceBuffer = readFileSync(sourcePath);
+  // Git may check out SVG text with CRLF on Windows. Hash the canonical
+  // artwork so unchanged icons keep their cache keys on every platform.
+  const sourceBuffer = Buffer.from(
+    readFileSync(sourcePath, 'utf8').replace(/\r\n/g, '\n'),
+  );
   const revision = createHash('sha256')
     .update(sourceBuffer)
     .digest('hex')
@@ -94,10 +98,7 @@ async function generateIcons() {
   const header = Buffer.alloc(8);
   header.write('icns', 0, 4, 'ascii');
   header.writeUInt32BE(body.length + 8, 4);
-  writeFileSync(
-    join(desktopDir, 'skydot.icns'),
-    Buffer.concat([header, body]),
-  );
+  writeFileSync(join(desktopDir, 'skydot.icns'), Buffer.concat([header, body]));
   console.log('✓ Generated Electron PNG and macOS ICNS');
 
   // Android maskable icons must not expose transparent corners.
