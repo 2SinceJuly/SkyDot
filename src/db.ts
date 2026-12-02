@@ -12557,8 +12557,7 @@ export function getTaskRunLogs(taskId: string, limit = 20): TaskRunLog[] {
     .all(taskId, limit) as TaskRunLog[];
 }
 
-// ===================== Daily Summary Queries ==============}
-
+// ===================== Daily Summary Queries =====================
 
 /**
  * Get messages for a chat within a time range, ordered by timestamp ASC.
@@ -12600,8 +12599,7 @@ export function getGroupsByOwner(
   return rows.map(parseGroupRow);
 }
 
-// ===================== Auth CRUD ==============}
-
+// ===================== Auth CRUD =====================
 
 function parseUserRole(value: unknown): UserRole {
   return value === 'admin' ? 'admin' : 'member';
@@ -13587,8 +13585,7 @@ export function checkLoginRateLimitFromAudit(
   return { allowed: false, retryAfterSeconds, attempts };
 }
 
-// ===================== Sub-Agent CRUD ==============}
-
+// ===================== Sub-Agent CRUD =====================
 
 export function createAgent(agent: SubAgent, runtime?: RuntimeSelection): void {
   db.transaction(() => {

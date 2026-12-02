@@ -71,7 +71,9 @@ test.each([107, 108])(
     const backupDir = path.join(root, 'db/migration-backups');
     const backups = fs
       .readdirSync(backupDir)
-      .filter((name) => name.startsWith('messages-v' + from + '-to-v109-'));
+      .filter((name) =>
+        name.startsWith(`messages-v${from}-to-v${db.CURRENT_SCHEMA_VERSION}-`),
+      );
     expect(backups).toHaveLength(1);
     const restored = new Database(path.join(backupDir, backups[0]!), {
       readonly: true,
