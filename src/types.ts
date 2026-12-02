@@ -514,7 +514,7 @@ export interface ScheduledTask {
   schedule_value: string;
   schedule_timezone?: string | null;
   context_mode: 'group' | 'isolated';
-  execution_type: 'agent' | 'script';
+  execution_type: 'agent' | 'script' | 'builtin';
   script_command: string | null;
   execution_mode?: 'host' | 'container' | null;
   workspace_jid?: string | null;
@@ -588,7 +588,7 @@ export interface TaskRunDefinitionSnapshot {
   chat_jid: string;
   delivery_route_jid: string | null;
   context_mode: 'group' | 'isolated';
-  execution_type: 'agent' | 'script';
+  execution_type: 'agent' | 'script' | 'builtin';
   execution_mode: 'host' | 'container' | null;
   script_command: string | null;
   notify_channels: string[] | null;
