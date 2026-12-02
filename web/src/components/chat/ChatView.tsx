@@ -86,6 +86,7 @@ import {
 import { CHANNEL_LABEL } from '../settings/channel-meta';
 import { getAgentProfileDisplayName } from '../../utils/agent-product';
 import { normalizeInteractionMode } from '../../lib/interaction-mode';
+import { FeedSubscriptions } from './FeedSubscriptions';
 import { WorkspaceInteractionModeDialog } from './WorkspaceInteractionModeDialog';
 
 /** Sentinel value for binding the main conversation (vs. a specific agent) */
@@ -1242,6 +1243,17 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                           </span>
                         ))}
                     </>
+                  )}
+                {!activeAgentTab &&
+                  groupJid.startsWith('web:') &&
+                  !!currentUser &&
+                  canModifyWorkspaceConfig &&
+                  (group.execution_mode !== 'host' ||
+                    currentUser.role === 'admin') && (
+                    <FeedSubscriptions
+                      key={currentUser.id + '/' + groupJid}
+                      jid={groupJid}
+                    />
                   )}
                 {canModifyWorkspaceConfig && (
                   <button

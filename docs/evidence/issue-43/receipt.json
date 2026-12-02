@@ -1,0 +1,92 @@
+{
+  "publicPreviews": [
+    {
+      "source": "https://www.rfc-editor.org/rfcrss.xml",
+      "examples": [
+        {
+          "title": "RFC 10102: Guidance to Avoid Carrying Resource Public Key Infrastructure (RPKI) Validation States in BGP Path Attributes",
+          "link": "https://www.rfc-editor.org/info/rfc10102/"
+        },
+        {
+          "title": "RFC 10086: Adaptive Subscription to YANG Notifications",
+          "link": "https://www.rfc-editor.org/info/rfc10086/"
+        }
+      ]
+    },
+    {
+      "source": "https://github.com/nodejs/node/releases.atom",
+      "examples": [
+        {
+          "title": "2026-11-30, Version 26.14.0 'Lithium' (LTS), @aduh95",
+          "link": "https://github.com/nodejs/node/releases/tag/v26.14.0"
+        },
+        {
+          "title": "2026-11-30, Version 24.23.0 'Krypton' (LTS), @aduh95",
+          "link": "https://github.com/nodejs/node/releases/tag/v24.23.0"
+        }
+      ]
+    }
+  ],
+  "verifiedAt": "2026-12-01T18:22:05.947Z",
+  "fixtureSource": "https://updates.skydot.test/publisher.xml",
+  "received": [200, 200, 200, 304, 200, 304, 503, 200, 200, 200, 200, 200],
+  "firstRun": "success",
+  "recoveryAttempts": 2,
+  "automaticRuns": [
+    {
+      "status": "success",
+      "attempt": 1,
+      "trigger": "scheduled"
+    },
+    {
+      "status": "success",
+      "attempt": 1,
+      "trigger": "scheduled"
+    },
+    {
+      "status": "success",
+      "attempt": 1,
+      "trigger": "scheduled"
+    },
+    {
+      "status": "success",
+      "attempt": 1,
+      "trigger": "scheduled"
+    },
+    {
+      "status": "success",
+      "attempt": 2,
+      "trigger": "scheduled"
+    },
+    {
+      "status": "cancelled",
+      "attempt": 1,
+      "trigger": "scheduled"
+    },
+    {
+      "status": "success",
+      "attempt": 1,
+      "trigger": "scheduled"
+    },
+    {
+      "status": "cancelled",
+      "attempt": 1,
+      "trigger": "scheduled"
+    },
+    {
+      "status": "success",
+      "attempt": 1,
+      "trigger": "scheduled"
+    }
+  ],
+  "originalLinks": [
+    "订阅更新 · 航天项目公告\n\n[公开研究月报](<https://articles.skydot.test/news/new-report>)",
+    "订阅更新 · 航天项目公告\n\n[轨道试验完成](<https://articles.skydot.test/news/flight>)",
+    "订阅更新 · 航天项目公告\n\n[轨道天线恢复传输](<https://articles.skydot.test/news/antenna>)",
+    "订阅更新 · 航天项目公告\n\n[轨道发射窗口](<https://articles.skydot.test/news/launch>)"
+  ],
+  "otherAccountHttp": [404, 404, 404],
+  "bindingsAfterCancel": 0,
+  "modelRequests": 0,
+  "browserErrors": []
+}
