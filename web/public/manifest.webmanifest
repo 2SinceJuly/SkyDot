@@ -4,7 +4,9 @@
   "description": "Your personal AI team",
   "start_url": "./",
   "display": "standalone",
-  "display_override": ["standalone"],
+  "display_override": [
+    "standalone"
+  ],
   "background_color": "#111318",
   "theme_color": "#111318",
   "lang": "zh-CN",
@@ -42,7 +44,11 @@
       "files": [
         {
           "name": "images",
-          "accept": ["image/jpeg", "image/png", "image/webp"]
+          "accept": [
+            "image/jpeg",
+            "image/png",
+            "image/webp"
+          ]
         }
       ]
     }
