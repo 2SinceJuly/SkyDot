@@ -1,4 +1,5 @@
 import { Fragment } from 'react';
+import { ReadAloudReply } from './ReadAloudReply';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 type Mention = { id: string; name: string };
@@ -8,11 +9,13 @@ export function ConversationMessageBody({
   content,
   bot,
   groupJid,
+  readAloudId,
   mentions = [],
 }: {
   content: string;
   bot: boolean;
   groupJid?: string;
+  readAloudId?: string;
   mentions?: Mention[];
 }) {
   const chip = (mention: Mention) => (
@@ -24,14 +27,17 @@ export function ConversationMessageBody({
       @{mention.name}
     </span>
   );
-  if (bot)
+  if (bot) {
+    const body = (
+      <MarkdownRenderer content={content} groupJid={groupJid} variant="chat" />
+    );
     return (
       <>
-        <MarkdownRenderer
-          content={content}
-          groupJid={groupJid}
-          variant="chat"
-        />
+        {readAloudId ? (
+          <ReadAloudReply id={readAloudId}>{body}</ReadAloudReply>
+        ) : (
+          body
+        )}
         {mentions.length > 0 && (
           <span className="inline-flex flex-wrap gap-1">
             {mentions.map((mention) => (
@@ -41,6 +47,7 @@ export function ConversationMessageBody({
         )}
       </>
     );
+  }
   const pieces: { text: string; mention?: Mention }[] = [];
   const found = new Set<string>();
   let rest = content;

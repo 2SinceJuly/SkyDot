@@ -1,3 +1,4 @@
+import { stopReadAloud } from '../../lib/read-aloud';
 import { joinsPreviousMessage } from '../../lib/message-grouping';
 import type { BotAvatarState } from '../common/BotAvatar';
 import { BotIdentityAvatar } from '../common/BotIdentityAvatar';
@@ -141,6 +142,14 @@ export function MessageList({
       ),
     [allAgentsForSpawn],
   );
+  const ownerId = useAuthStore((state) => state.user?.id);
+  useLayoutEffect(() => {
+    window.addEventListener('pagehide', stopReadAloud);
+    return () => {
+      window.removeEventListener('pagehide', stopReadAloud);
+      stopReadAloud();
+    };
+  }, [ownerId, groupJid, agentId]);
   const appearance = useAuthStore((state) => state.appearance);
   const agentIdentity = resolveAgentDisplayIdentity({
     agentName,
