@@ -802,6 +802,7 @@ export type HostPrivateScope = {
   recordId: string;
   purpose:
     | 'builtin.task.binding'
+    | 'personal.inbox.imap'
     | 'mcp.call.arguments'
     | 'mcp.call.result'
     | 'mcp.attachment'
@@ -820,6 +821,7 @@ function privateScopeAad(scope: HostPrivateScope): Buffer {
     scope.recordId.length > 256 ||
     ![
       'builtin.task.binding',
+      'personal.inbox.imap',
       'mcp.call.arguments',
       'mcp.call.result',
       'mcp.attachment',

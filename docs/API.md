@@ -19,6 +19,7 @@
 | `/api/auth`                        | `src/routes/auth.ts`               | 初始化、登录、账户、设备      |
 | `/api/web-push`                    | `src/routes/web-push.ts`           | 设备订阅与 Dot 完成通知       |
 | `/api/dictation`                   | `src/routes/dictation.ts`          | 为本机语音识别下发中文模型    |
+| `/api/personal-inbox`              | `src/routes/personal-inbox.ts`     | 本人连接的只读邮件收件箱      |
 | `/api/groups`                      | `src/routes/groups.ts`             | 工作区兼容模型、消息和环境    |
 | `/api/groups`                      | `src/routes/files.ts`              | 工作区文件                    |
 | `/api/groups`                      | `src/routes/agents.ts`             | Runtime Session 与渠道绑定    |
@@ -208,6 +209,15 @@ HTTP 状态为 409；请求不会停止现有 Runner，也不会修改绑定。
 - `POST /api/web-push/subscribe` 接受 `{jid,subscription}`，设备通过其推送服务接收加密随机凭据，再以原登录调用 `POST /api/web-push/confirm` 激活。服务端支持使用 Google FCM 或 Mozilla Push 订阅端点的浏览器。管理员可通过 `SKYDOT_WEB_PUSH_CONTACT` 指定 VAPID 联系地址（HTTPS URL 或 mailto 地址）。
 - `POST /api/web-push/status` 和 `POST /api/web-push/unsubscribe` 接受 `{jid,endpoint}`，返回 `off`、`pending` 或 `on`。退出登录会撤销该登录登记的所有设备。
 - 通知仅携带加密的事件类型和随机凭据。设备显示前调用 `POST /api/web-push/claim`，点击后调用 `POST /api/web-push/open`，均需原登录和当前工作区权限。锁屏仅显示通用文案，打开后才进入相应对话。投递依赖网络和浏览器推送服务；网关失败不会重跑工作，也不会重放失败的通知。
+
+### 个人邮箱
+
+在自己的 Web Dot 主对话展开输入框的附件菜单，选择「个人邮箱」。可使用供应商提供的应用专用密码连接 QQ 邮箱、Gmail 或 iCloud 邮箱。管理员可以设置 `SKYDOT_IMAP_SERVERS`，以逗号分隔允许的自托管 `hostname[:port]`。默认端口是 993；显式端口可用 993 或 1024–65535。所有连接都校验 TLS 证书，私有 CA 可通过宿主 Node 的 `NODE_EXTRA_CA_CERTS` 配置。
+
+- `GET|PUT|DELETE /api/personal-inbox/account` 读取、验证后保存或撤销当前账号的连接。PUT 接受 `{server,username,password}`；返回的连接标识在每次重新连接后更新。应用专用密码仅在服务端加密保存。
+- `POST /api/personal-inbox/messages` 接受 `{jid,accountId}`，返回收件箱当前的 UIDVALIDITY 和最近 20 封邮件的摘要。邮件正文和附件不进入列表。
+- `POST /api/personal-inbox/message` 接受 `{jid,accountId,validity,uid}`，仅获取选中邮件的文字正文，最长 12,000 字符。界面优先使用纯文字，只有 HTML 时转成文字。附件不会取回，读取保留未读标记。
+- 用户点击「准备摘要」或「草拟回复」时会重新确认连接与邮件仍可读取，选中内容追加到当前输入框。只有本人发送草稿后内容才会交给 Dot。断开连接会移除已保存凭据，供应商处的应用专用密码可由本人另行撤销。
 
 ## 文件
 

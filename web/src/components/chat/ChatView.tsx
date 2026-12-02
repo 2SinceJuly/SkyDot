@@ -1465,6 +1465,7 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                     onClearQuote={clearQuote}
                     onSend={handleSend}
                     groupJid={groupJid}
+                    personalInbox
                     isRunning={currentContextWaiting}
                     onStop={
                       mainInterrupted
