@@ -402,6 +402,7 @@ Legacy 渠道 facade 位于 `/api/config/user-im/*`，涵盖飞书、Telegram、
 
 - `GET|POST /api/tasks`
 - `GET /api/tasks/attention`：当前用户被阻断或等待确认的持久工作，不依赖 Personal Goals
+- `GET /api/tasks/briefing?tz=Asia%2FShanghai` 读取当前用户在设备时区的今日简报。返回 `asOf`、昨天起点 `since`、明天起点 `nextDay`，以及待处理工作 `attention`、每项任务最近的结束记录 `runs`、今日剩余安排 `upcoming`。三个同名可选页码参数均从 1 开始，各栏返回 `items`、`total`、`page`、`pages`。无效时区或页码返回 400。
 
 创建任务时 `chat_jid` 可指向有权使用的工作区。服务端从该工作区解析 `group_folder`，显式传入的目录须相符。省略目标时使用个人主工作区。Web 日历邀请在浏览器读取所选场次，将用户确认后的提示词与绝对时间提交为已有的 `once` 任务。
 

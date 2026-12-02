@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { AttentionRuns } from './AttentionRuns';
 import { Clock, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { TaskCard } from '../components/tasks/TaskCard';
+import { TaskDetail } from '../components/tasks/TaskDetail';
 import { CreateTaskForm } from '../components/tasks/CreateTaskForm';
 import { useTasksStore, type ScheduledTask } from '../stores/tasks';
 import { useAuthStore } from '../stores/auth';
@@ -91,10 +92,18 @@ export function TasksPage() {
       { replace: true },
     );
   };
+  const selectedId = searchParams.get('task');
+  const [loadedFor, setLoadedFor] = useState<string>();
 
   useEffect(() => {
-    loadTasks();
-  }, [loadTasks]);
+    let live = true;
+    void loadTasks().then(() => {
+      if (live) setLoadedFor(user?.id);
+    });
+    return () => {
+      live = false;
+    };
+  }, [loadTasks, user?.id]);
 
   // Refresh quiet agendas too: a scheduled task may start and finish on the server.
   const hasParsing = tasks.some((task) => task.status === 'parsing');
@@ -479,6 +488,39 @@ export function TasksPage() {
   };
 
   if (attentionView) return <AttentionRuns />;
+  if (selectedId) {
+    const task = tasks.find((item) => item.id === selectedId);
+    return (
+      <div className="mx-auto w-full max-w-3xl space-y-4 p-4 sm:p-6">
+        <Link
+          to="/tasks/briefing"
+          className="inline-flex min-h-10 items-center text-sm text-muted-foreground"
+        >
+          返回今日简报
+        </Link>
+        {loadedFor !== user?.id || (loading && !task) ? (
+          <SkeletonCardList count={1} />
+        ) : error ? (
+          <p role="alert">
+            {error}{' '}
+            <Button variant="outline" onClick={loadTasks}>
+              重试
+            </Button>
+          </p>
+        ) : task ? (
+          <>
+            <PageHeader title={taskTitle(task)} />
+            <TaskDetail key={task.id} task={task} />
+          </>
+        ) : (
+          <EmptyState
+            title="无法打开这项任务"
+            description="任务可能已经移除，或当前账号的访问权限已变更。"
+          />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-full bg-background">
@@ -489,6 +531,9 @@ export function TasksPage() {
           className="mb-5 flex-col !items-stretch [&>div:first-child]:w-full [&>div:last-child]:justify-end sm:flex-row sm:!items-center sm:[&>div:first-child]:w-auto"
           actions={
             <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+              <Button asChild variant="outline">
+                <Link to="/tasks/briefing">今日简报</Link>
+              </Button>
               <Button variant="outline" onClick={loadTasks} disabled={loading}>
                 <RefreshCw className={loading ? 'animate-spin' : ''} />
                 刷新

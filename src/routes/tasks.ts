@@ -52,6 +52,11 @@ import {
 } from '../script-task-policy.js';
 import { getSystemSettings } from '../runtime-config.js';
 import { listOwnerAttention } from '../personal-agent/product-runtime-store.js';
+import {
+  briefingWindow,
+  dailyWorkBriefing,
+  personalWorkspaceAccess,
+} from '../task-briefing.js';
 
 const tasksRoutes = new Hono<{ Variables: Variables }>();
 
@@ -127,7 +132,36 @@ function revisionConflict(c: Context, task: ScheduledTask) {
 
 tasksRoutes.get('/attention', authMiddleware, (c) => {
   const authUser = c.get('user') as AuthUser;
-  return c.json({ items: listOwnerAttention(authUser.id) });
+  return c.json({
+    items: listOwnerAttention(authUser.id, personalWorkspaceAccess(authUser)),
+  });
+});
+
+tasksRoutes.get('/briefing', authMiddleware, (c) => {
+  const zone = c.req.query('tz');
+  if (!zone || zone.length > 100)
+    return c.json({ error: '请提供有效的设备时区。' }, 400);
+  let window: ReturnType<typeof briefingWindow>;
+  try {
+    window = briefingWindow(zone, new Date());
+  } catch {
+    return c.json({ error: '无法识别设备时区。' }, 400);
+  }
+  const page = (key: string) => Number(c.req.query(key) ?? '1');
+  const pages = {
+    attention: page('attention'),
+    runs: page('runs'),
+    upcoming: page('upcoming'),
+  };
+  if (
+    !Object.values(pages).every(
+      (value) => Number.isSafeInteger(value) && value > 0,
+    )
+  ) {
+    return c.json({ error: '页码必须是正整数。' }, 400);
+  }
+  c.header('Cache-Control', 'private, no-store');
+  return c.json(dailyWorkBriefing(c.get('user') as AuthUser, window, pages));
 });
 
 tasksRoutes.get('/', authMiddleware, async (c) => {
