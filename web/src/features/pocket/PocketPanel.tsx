@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Smartphone } from 'lucide-react';
 import { DurableQueue } from './DurableQueue';
+import { DotCompletionPush } from './DotCompletionPush';
 import { useDurableControl } from './useDurableControl';
 import { durableStatusLine } from './durable-status-copy';
 import { SessionMcpTools } from './SessionMcpTools';
@@ -289,7 +290,7 @@ export function PocketPanel() {
       setNotifications(notificationsEnabled());
       setNotice(
         result === 'granted'
-          ? '已允许通知。页面仍运行时可接收提醒；关闭应用后的 Web Push 尚未接入。'
+          ? '页面提醒已开启。'
           : result === 'denied'
             ? '通知被浏览器拒绝，请在浏览器设置中修改。'
             : '当前环境尚不能开启通知。',
@@ -547,7 +548,7 @@ export function PocketPanel() {
                     } else void enableNotifications();
                   }}
                 >
-                  {notifications ? '关闭本机通知' : '开启本机通知'}
+                  {notifications ? '关闭页面提醒' : '开启页面提醒'}
                 </button>
                 {notifications && (
                   <button
@@ -567,9 +568,11 @@ export function PocketPanel() {
                     : '没有安装按钮时，可使用浏览器菜单中的“安装应用 / 添加到主屏幕”。'}
               </p>
               <p className="text-xs text-muted-foreground">
-                不会离线缓存聊天或凭证。通知不显示正文；当前不包含页面关闭或被系统挂起后的
-                Web Push。
+                页面提醒在 SkyDot 页面运行时送达。
               </p>
+              {open && knownTarget && !agentId && jid?.startsWith('web:') && (
+                <DotCompletionPush key={owner + ':' + jid} jid={jid} />
+              )}
             </section>
             <section className="space-y-2" aria-label="Tailscale 接入">
               <h3 className="font-medium">在运行 SkyDot 的电脑上执行</h3>

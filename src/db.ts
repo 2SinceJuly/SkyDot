@@ -2,6 +2,7 @@ import type { SearchHistoryRow } from './message-history-search.js';
 import { createGroupDiscussionSchema } from './bot-groups/discussion-schema.js';
 import { bindGroupDiscussionDatabase } from './bot-groups/discussion-store.js';
 import crypto from 'crypto';
+import { bindWebPushDatabase } from './web-push-store.js';
 import Database from './sqlite-compat.js';
 import fs from 'fs';
 import path from 'path';
@@ -147,7 +148,7 @@ let db: InstanceType<typeof Database>;
  * restating the number. Hardcoding it meant every schema bump edited a dozen
  * unrelated test files, which is churn that hides real assertion changes.
  */
-export const CURRENT_SCHEMA_VERSION = 107;
+export const CURRENT_SCHEMA_VERSION = 108;
 
 export function isDatabaseInitialized(): boolean {
   return Boolean(db?.open);
@@ -2549,6 +2550,8 @@ export function initDatabase(): void {
   bindProductRuntimeDatabase(db);
   createMessageFeedbackSchema(db);
   bindMessageFeedbackDatabase(db);
+  // v107 -> v108: per-login, opt-in background Dot notifications.
+  bindWebPushDatabase(db);
   // v71 -> v72 approvals; v73 adds Goal/run scope and expiry/resolution.
   // v92 -> v93: typed MCP call approvals/dispatch receipts, preserving artifact CHECKs.
   createApprovalSchema(db);
@@ -14888,6 +14891,7 @@ export function closeDatabase(): void {
   bindGroupDiscussionDatabase(null);
   bindProductRuntimeDatabase(null);
   bindMessageFeedbackDatabase(null);
+  bindWebPushDatabase(null);
   bindApprovalDatabase(null);
   if (db) {
     db.close();
