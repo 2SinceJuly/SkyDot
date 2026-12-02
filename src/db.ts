@@ -12103,13 +12103,62 @@ export function unpinGroup(userId: string, jid: string): void {
 
 // --- Web API accessors ---
 
+// Only small, bounded headers cross into JS while browsing a page of image records.
+const libraryImageHeaders = `(SELECT json_group_array(json_object(
+  'index', e.key, 'prefix', substr(json_extract(e.value,'$.data'),1,512), 'name', substr(json_extract(e.value,'$.name'),1,256)
+)) FROM json_each(CASE WHEN json_valid(attachments) THEN attachments ELSE '[]' END) e
+WHERE e.type='object' AND typeof(e.key)='integer' AND coalesce(json_extract(e.value,'$.type'),'image')='image'
+  AND json_type(e.value,'$.data')='text')`;
+
+export function getLibrarySource(jid: string, id: string) {
+  return db
+    .prepare(
+      `SELECT id,chat_jid,timestamp,sender,sender_name,CAST(content AS TEXT) AS content,
+    is_from_me,delivery_status,source_kind FROM messages WHERE chat_jid=? AND id=?`,
+    )
+    .get(jid, id) as SearchHistoryRow | undefined;
+}
+
+export function getLibraryNeighbours(jid: string, id: string) {
+  const anchor = db
+    .prepare('SELECT rowid,timestamp FROM messages WHERE chat_jid=? AND id=?')
+    .get(jid, id) as { rowid: number; timestamp: string } | undefined;
+  if (!anchor) return { older: [], newer: [] };
+  const adjacent = (direction: 'older' | 'newer') => {
+    const order = direction === 'older' ? 'DESC' : 'ASC',
+      cmp = direction === 'older' ? '<' : '>';
+    return db
+      .prepare(
+        `SELECT id,chat_jid,timestamp,sender,sender_name,CAST(content AS TEXT) AS content,
+      is_from_me,delivery_status,source_kind FROM messages
+      WHERE chat_jid=? AND (timestamp,rowid) ${cmp} (?,?) ORDER BY timestamp ${order},rowid ${order} LIMIT 8`,
+      )
+      .all(jid, anchor.timestamp, anchor.rowid) as SearchHistoryRow[];
+  };
+  return { older: adjacent('older'), newer: adjacent('newer') };
+}
+
+export function getLibraryImageData(jid: string, id: string, index: number) {
+  const row = db
+    .prepare(
+      `SELECT json_extract(attachments,?||'.data') AS data
+    FROM messages WHERE chat_jid=? AND id=? AND json_valid(attachments)
+      AND coalesce(json_extract(attachments,?||'.type'),'image')='image'`,
+    )
+    .get('$[' + index + ']', jid, id, '$[' + index + ']') as
+    | { data: unknown }
+    | undefined;
+  return typeof row?.data === 'string' ? row.data : null;
+}
+
 /** Limit the indexed scan on each authorised channel before merging a Home
  * transcript. Fetch bodies only for the resulting window, never attachments. */
 export function getHistorySearchWindow(
   chatJids: string[],
   cursor?: { chatJid: string; id: string },
+  options?: { size: number; imageHeaders?: boolean },
 ) {
-  const size = 100;
+  const size = options?.size ?? 100;
   type Key = { rowid: number; timestamp: string };
   const before =
     cursor && chatJids.includes(cursor.chatJid)
@@ -12146,7 +12195,7 @@ export function getHistorySearchWindow(
     ? (db
         .prepare(
           `SELECT id, chat_jid, timestamp, sender, sender_name,
-    CAST(content AS TEXT) AS content, is_from_me, delivery_status, source_kind FROM messages
+    CAST(content AS TEXT) AS content, is_from_me, delivery_status, source_kind ${options?.imageHeaders ? ', ' + libraryImageHeaders + ' AS image_headers' : ''} FROM messages
     WHERE rowid IN (${ids.map(() => '?').join(',')}) ORDER BY timestamp DESC, rowid DESC`,
         )
         .all(...ids) as SearchHistoryRow[])

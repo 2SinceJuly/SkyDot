@@ -153,6 +153,8 @@ Public：
 - `POST /api/groups/:jid/reset-owner`，admin break-glass
 - `GET /api/groups/:jid/messages`
 - 同一路由接受 `search`（1–120 个字符）查找这段对话的普通消息正文。可传 `agentId` 选择会话。搜索按字面匹配，单次检查一批历史，返回 `hits` 和 `next`。继续查找时将 `next.id`、`next.chatJid` 作为 `beforeId`、`beforeJid` 原样传回；历史位置失效时返回 409。
+- `GET /api/groups/:jid/messages?library=images|files|links` 按图片、工作区上传文件或外部链接浏览当前会话。可传 `agentId`。每次检查最多 24 条消息，返回 `items` 与可继续的 `next`，游标沿用正文查找的格式。
+- `library=source|image|file|link` 结合 `sourceJid`、`sourceId` 重新读取已有资料。图片、文件和外链还需要列表中的 `index`。原消息带相邻可读正文，文件下载的是对应工作区路径的当前版本。旧聊天仅保留文件名时只能回溯原消息。处理入口见 `src/routes/conversation-library.ts`。
 - `DELETE /api/groups/:jid/messages/:messageId`
 - `GET|PUT /api/groups/:jid/env`
 - `GET|PUT /api/groups/:jid/mcp`，仅兼容旧客户端

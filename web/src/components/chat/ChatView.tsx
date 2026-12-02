@@ -77,6 +77,7 @@ const TerminalPanel = lazy(() =>
 );
 import { ImBindingDialog } from './ImBindingDialog';
 import { HistorySearch } from './HistorySearch';
+import { ConversationLibrary } from './ConversationLibrary';
 import { SessionSidebar } from './SessionSidebar';
 import { showToast } from '../../utils/toast';
 import {
@@ -1182,6 +1183,20 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                       groupJid,
                       activeAgentTab,
                     ])}
+                    groupJid={groupJid}
+                    agentId={activeAgentTab}
+                  />
+                )}
+                {(!activeAgentTab || isConversationTab) && (
+                  <ConversationLibrary
+                    key={
+                      'library:' +
+                      JSON.stringify([
+                        currentUser?.id,
+                        groupJid,
+                        activeAgentTab,
+                      ])
+                    }
                     groupJid={groupJid}
                     agentId={activeAgentTab}
                   />

@@ -1,3 +1,4 @@
+import { formatChatUploads } from '../../../../src/chat-upload-references';
 import {
   useState,
   useRef,
@@ -50,8 +51,8 @@ import {
 } from '../../lib/follow-up-preferences';
 
 interface PendingFile {
-  /** Display name: relative path for folder uploads, file name otherwise */
   label: string;
+  path: string;
 }
 
 interface PendingImage {
@@ -315,8 +316,7 @@ export function MessageInput({
     // 让 onSend 失败时用户的附件也能保留、可以重试。
     let message = trimmed;
     if (hasPending) {
-      const list = pendingFiles.map((f) => `- ${f.label}`).join('\n');
-      const prefix = `[我上传了以下文件到工作区，请查看并使用]\n${list}`;
+      const prefix = formatChatUploads(pendingFiles.map((file) => file.path));
       message = message ? `${prefix}\n\n${message}` : prefix;
     }
     if (quote) {
@@ -457,6 +457,22 @@ export function MessageInput({
     if (!isRunning) setStopping(false);
   }, [isRunning]);
 
+  const uploadChatFiles = useCallback(
+    async (targetJid: string, files: File[]) => {
+      const base = (
+        useFileStore.getState().currentPath[targetJid] || ''
+      ).replaceAll('\\', '/');
+      const ok = await uploadFiles(targetJid, files, base);
+      if (!ok || targetJid !== groupJidRef.current) return;
+      const uploaded = files.map((file) => {
+        const label = file.webkitRelativePath || file.name;
+        return { label, path: base ? base + '/' + label : label };
+      });
+      setPendingFiles((previous) => [...previous, ...uploaded]);
+    },
+    [uploadFiles],
+  );
+
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!groupJid) return;
     const fileList = e.target.files;
@@ -496,13 +512,7 @@ export function MessageInput({
 
       // Upload regular files to workspace
       if (regularFiles.length > 0) {
-        const ok = await uploadFiles(groupJid, regularFiles);
-        if (ok) {
-          const newPending = regularFiles.map((f) => ({
-            label: f.webkitRelativePath || f.name,
-          }));
-          setPendingFiles((prev) => [...prev, ...newPending]);
-        }
+        await uploadChatFiles(groupJid, regularFiles);
       }
 
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -722,15 +732,7 @@ export function MessageInput({
       // If a directory was dropped, upload ALL files to workspace (including images)
       // to match the button-based folder upload behavior.
       if (hasDirectory) {
-        const ok = await uploadFiles(targetGroupJid, allFiles);
-        if (ok && targetGroupJid === groupJidRef.current) {
-          const newPending = allFiles.map((f) => ({
-            label:
-              (f as unknown as { webkitRelativePath?: string })
-                .webkitRelativePath || f.name,
-          }));
-          setPendingFiles((prev) => [...prev, ...newPending]);
-        }
+        await uploadChatFiles(targetGroupJid, allFiles);
         return;
       }
 
@@ -772,14 +774,10 @@ export function MessageInput({
 
       // Upload non-image files to workspace (same as handleFileSelect)
       if (regularFiles.length > 0) {
-        const ok = await uploadFiles(targetGroupJid, regularFiles);
-        if (ok && targetGroupJid === groupJidRef.current) {
-          const newPending = regularFiles.map((f) => ({ label: f.name }));
-          setPendingFiles((prev) => [...prev, ...newPending]);
-        }
+        await uploadChatFiles(targetGroupJid, regularFiles);
       }
     },
-    [groupJid, disabled, sending, uploading, uploadFiles],
+    [groupJid, disabled, sending, uploading, uploadChatFiles],
   );
 
   const handleFolderSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -788,13 +786,7 @@ export function MessageInput({
     if (fileList && fileList.length > 0) {
       const files = Array.from(fileList);
       setShowActions(false);
-      const ok = await uploadFiles(groupJid, files);
-      if (ok) {
-        const newPending = files.map((f) => ({
-          label: f.webkitRelativePath || f.name,
-        }));
-        setPendingFiles((prev) => [...prev, ...newPending]);
-      }
+      await uploadChatFiles(groupJid, files);
       if (folderInputRef.current) folderInputRef.current.value = '';
     }
   };
