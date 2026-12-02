@@ -1,0 +1,38 @@
+{
+  "verifiedAt": "2026-12-01T18:40:40.055Z",
+  "independentInstallations": 2,
+  "distinctOwners": true,
+  "finalRecipientRole": "member",
+  "file": "skydot-访谈编辑.dot.json",
+  "exportedKeys": [
+    "name",
+    "identity_prompt",
+    "soul_prompt",
+    "agents_prompt",
+    "tools_prompt",
+    "avatar_emoji",
+    "avatar_color",
+    "avatar_shape"
+  ],
+  "rejectedInputs": [
+    "无法解析 JSON",
+    "仅支持第 1 版",
+    "不支持的字段",
+    "模板字段无效",
+    "512 KiB"
+  ],
+  "unchangedAfterCancel": true,
+  "firstImportStatus": 201,
+  "replayStatus": 200,
+  "concurrentStatuses": [200, 201],
+  "replayAfterRestart": 200,
+  "foreignTemplateStatus": 404,
+  "recipientWorkspaces": 0,
+  "recipientChannels": 0,
+  "privateHistoryRows": 0,
+  "modelCalls": 0,
+  "sourceTextUnchanged": true,
+  "receiptsAfterArchive": 0,
+  "newIdAfterArchive": true,
+  "browserErrors": []
+}

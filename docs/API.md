@@ -244,6 +244,8 @@ HTTP 状态为 409；请求不会停止现有 Runner，也不会修改绑定。
 ## Agent Profiles
 
 - `GET|POST /api/agent-profiles`
+- `GET /api/agent-profiles/:id/template` 读取本人已保存的自定义 Dot 角色模板。第 1 版包含名称、四段角色文字和简单头像字段。
+- `POST /api/agent-profiles/import-template` 接收 `template` 和当前确认账号 `expected_owner`。首次导入返回 `201`，重复导入相同内容及名称返回已有 Dot 与 `replayed: true`。归档后可以重新导入。
 - `POST /api/agent-profiles/generate`
 - `PATCH|DELETE /api/agent-profiles/:id`
 - `POST|DELETE /api/agent-profiles/:id/avatar`

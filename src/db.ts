@@ -12,6 +12,7 @@ import fs from 'fs';
 import path from 'path';
 
 import { STORE_DIR, GROUPS_DIR } from './config.js';
+import type { TemplateRole } from './portable-dot-template.js';
 import { normalizeAgentEffort } from './agent-effort.js';
 import { logger } from './logger.js';
 import {
@@ -9115,6 +9116,47 @@ export function createAgentProfile(input: {
   return getAgentProfile(id)!;
 }
 
+// Keep ordinary profile UUIDs compatible with group membership and every existing profile consumer.
+export function importDotTemplate(ownerUserId: string, role: TemplateRole) {
+  // The strict parser supplies a canonical property order independent of the JSON file's layout.
+  const fingerprint = crypto
+    .createHash('sha256')
+    .update(JSON.stringify([ownerUserId, role]))
+    .digest('hex');
+  const receiptKey = 'dot-template:receipt:' + fingerprint;
+  return db
+    .transaction(() => {
+      const prior = getRouterState(receiptKey);
+      const active = prior && getAgentProfileForUser(prior, ownerUserId);
+      if (active) return { profile: active, replayed: true };
+      const profile = createAgentProfile({
+        ownerUserId,
+        name: role.name,
+        identityPrompt: role.identity_prompt,
+        soulPrompt: role.soul_prompt,
+        agentsPrompt: role.agents_prompt,
+        toolsPrompt: role.tools_prompt,
+        promptMode: 'append',
+        avatarEmoji: role.avatar_emoji,
+        avatarShape: role.avatar_shape,
+        avatarColor: role.avatar_color,
+        runtimePolicy: {
+          context: { source: 'managed' },
+          skills: {
+            mode: 'disabled',
+            ids: [],
+            host: { mode: 'disabled', ids: [] },
+          },
+          mcp: { mode: 'disabled', ids: [] },
+        },
+      });
+      setRouterState(receiptKey, profile.id);
+      setRouterState('dot-template:profile:' + profile.id, receiptKey);
+      return { profile, replayed: false };
+    })
+    .immediate();
+}
+
 /** One receipt commits the new identity and its first private workspace together. */
 export function createQuickBotWithWorkspace(input: {
   ownerUserId: string;
@@ -9346,9 +9388,19 @@ export function archiveAgentProfile(
   const count = countWorkspaceAgentProfileMappings(profileId);
   if (count > 0) return 'has_workspaces';
   if (countAgentChannelMountsForProfile(profileId) > 0) return 'has_mounts';
-  db.prepare(
-    "UPDATE agent_profiles SET status = 'archived', updated_at = ? WHERE id = ? AND owner_user_id = ?",
-  ).run(new Date().toISOString(), profileId, ownerUserId);
+  db.transaction(() => {
+    db.prepare(
+      "UPDATE agent_profiles SET status = 'archived', updated_at = ? WHERE id = ? AND owner_user_id = ?",
+    ).run(new Date().toISOString(), profileId, ownerUserId);
+    const profileKey = 'dot-template:profile:' + profileId;
+    const receiptKey = getRouterState(profileKey);
+    if (receiptKey) {
+      // Release only this profile's import receipt so a later explicit import can create a fresh Dot.
+      if (getRouterState(receiptKey) === profileId)
+        deleteRouterState(receiptKey);
+      deleteRouterState(profileKey);
+    }
+  }).immediate();
   return 'ok';
 }
 
