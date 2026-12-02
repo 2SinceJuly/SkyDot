@@ -1404,6 +1404,7 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                     onSend={handleActiveAgentSend}
                     groupJid={groupJid}
                     contextLabel={currentContextName}
+                    draftJid={followUpChatJid}
                     isRunning={currentContextWaiting}
                     onStop={
                       agentStreaming[activeAgentTab]?.interrupted
