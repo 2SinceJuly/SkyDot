@@ -706,7 +706,9 @@ v79 增加后端 Goal 执行授权账本，尚不开放 Goal 的 Cloud 创建入
 再选择已有 Web 工作区作为存储关联，普通建群不再要求选择“对话环境”。执行可用时，服务端使用所选 Dot 已有配置补齐基础文本对话，默认工具为空；模型未就绪不阻止保存名单。
 普通聊天和开启讨论无需逐个配置范围/模型授权；文件与工具等额外能力仍通过高级设置单独授予。
 `GET /api/bot-groups/:id?before_seq=N&limit=50` 返回权威快照与有序分页，含 epoch/revision/last_seq。
-`POST .../:id/messages` 使用 `{content,mentions?:profileId[]}`；作者来自登录身份。
+普通群消息通过 `POST .../:id/messages` 提交 `{content,mentions?:profileId[],dispatch?:boolean}`。作者来自登录身份。
+定向回复提交 `{content,reply_to:{message_id,member_id,member_revision},dispatch?:boolean}`。群消息 ID 和当前接收成员的 ID、版本来自同一群快照。服务端读取原发言并生成署名摘录，接收者可与原发言者不同。定向回复只允许一个接收者，收件人选择独立于正文中的 @ 文本。
+若开启执行会加入多人讨论，返回 `BOT_GROUP_REPLY_WOULD_DISCUSS`。使用 `dispatch:false` 可只记录定向回复。成员版本改变后，需重新选择接收者；响应不确定时使用原幂等标识重试。
 `POST .../:id/members` 添加已有用户或本人 Bot；`PATCH .../:id/members/:memberId` 更新状态/角色/范围。
 `PATCH .../:id` 更新名称/说明或归档。配置变更要求 `expected_revision`。
 所有写入要求 `Idempotency-Key`，同用户同键绑定完整操作、群与参数；重复提交返回原始回执与当前快照。
