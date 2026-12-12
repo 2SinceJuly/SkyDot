@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { expectSessionStatus } from './session-work-helpers';
 import { expect, test } from '@playwright/test';
 
 test('paired finite-file node resumes the original Goal after Node and Gateway SIGKILL; HTTP model simulated', async ({
@@ -29,6 +30,7 @@ test('paired finite-file node resumes the original Goal after Node and Gateway S
   let receivedEvidence = '';
   let holdResult = true;
   let pendingResult: unknown;
+  let commandPolls = 0;
   let modelRequests = 0;
   const desktop = await browser.newContext({
     viewport: { width: 1440, height: 1000 },
@@ -117,6 +119,8 @@ test('paired finite-file node resumes the original Goal after Node and Gateway S
         },
         body: req.method === 'GET' ? undefined : raw,
       });
+      if (response.ok && req.url?.endsWith('/transport/commands'))
+        commandPolls++;
       res.writeHead(response.status, { 'content-type': 'application/json' });
       res.end(await response.text());
     } catch {
@@ -320,11 +324,8 @@ test('paired finite-file node resumes the original Goal after Node and Gateway S
     await kill(node!, 'SIGKILL');
     node = undefined;
     await computer.getByRole('button', { name: '新建', exact: true }).click();
-    await computer
-      .getByLabel('目标', { exact: true })
-      .fill(
-        `Read research.txt only from the explicitly authorized Research laptop (${deviceId}) and deliver an approved evidence artifact.`,
-      );
+    const objective = `Read research.txt only from the explicitly authorized Research laptop (${deviceId}) and deliver an approved evidence artifact.`;
+    await computer.getByLabel('目标', { exact: true }).fill(objective);
     await computer
       .getByLabel('完成条件（每行一条）', { exact: true })
       .fill('artifact_contains:NODE_ONLY_');
@@ -352,7 +353,12 @@ test('paired finite-file node resumes the original Goal after Node and Gateway S
     const route = await link.getAttribute('href');
     await Promise.all([link.click(), phone.goto(`${origin}${route}`)]);
     await computer.close();
-    await expect(phone.getByLabel('持久执行状态')).toContainText('等待设备');
+    await expect(
+      phone.getByRole('button', { name: /· 等待设备$/ }),
+    ).toBeVisible();
+    await expectSessionStatus(phone, '等待设备');
+    await expect(phone.getByText(objective, { exact: true })).toBeVisible();
+    await expect(phone.getByText(/"kind":"personal_goal_step"/)).toHaveCount(0);
     const before = await (await mobile.request.get(runtimeApi)).json();
     const commandId = before.device_commands[0].id;
     // Pause fences dispatch but retains the same native memo and operation.
@@ -364,10 +370,14 @@ test('paired finite-file node resumes the original Goal after Node and Gateway S
         })
       ).status(),
     ).toBe(200);
+    // The old heartbeat can still look online after SIGKILL. Prove the
+    // restarted node actually requested work while the Goal was paused.
+    const previousPolls = commandPolls;
     await startNode();
     await expect
       .poll(
         async () =>
+          commandPolls > previousPolls &&
           (
             await (
               await mobile.request.get(`${origin}/api/device-nodes`)

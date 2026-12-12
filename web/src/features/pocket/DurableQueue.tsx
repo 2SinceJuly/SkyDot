@@ -120,7 +120,9 @@ export function DurableQueue({
       {pending && (
         <button
           className="min-h-11 rounded-lg border px-3"
-          disabled={inactive || busy || !snapshot}
+          // A successful abort can make the session inactive before its
+          // response arrives. Reconcile only this exact journalled command.
+          disabled={busy || !snapshot || journalError}
           onClick={() => void send(pending)}
         >
           使用原回执核对队列操作

@@ -915,15 +915,22 @@ export function effectiveProductQueueMode(input: ProductInput) {
     ? 'steer'
     : 'followUp';
 }
-export function isCancelledProductInput(input: ProductInput) {
-  return listQueueControls(input.session_id).some((row) => {
+export function cancelledSubmissions(controls: QueueControl[]) {
+  const ids = new Set<number>();
+  for (const row of controls) {
+    if (row.state !== 'applied') continue;
     const { command } = JSON.parse(row.payload) as PreparedQueueCommand;
-    return (
-      row.state === 'applied' &&
-      command.action === 'cancel' &&
-      command.submissionId === input.submission_id
-    );
-  });
+    if (command.action === 'cancel') ids.add(command.submissionId);
+  }
+  return ids;
+}
+export function isCancelledProductInput(input: ProductInput) {
+  return (
+    input.submission_id !== null &&
+    cancelledSubmissions(listQueueControls(input.session_id)).has(
+      input.submission_id,
+    )
+  );
 }
 /** Called in the same completion transaction as the user-visible projection. */
 export function bindProductAnswer(input: ProductInput, entry: number) {

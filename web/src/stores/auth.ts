@@ -58,6 +58,7 @@ interface AuthState {
   appearance: AppearanceConfig | null;
   initialized: boolean | null; // null = not checked yet
   checking: boolean;
+  checkError: string | null;
   login: (username: string, password: string) => Promise<void>;
   register: (data: {
     username: string;
@@ -91,6 +92,14 @@ interface AuthState {
 }
 
 let checkAuthInFlight: Promise<void> | null = null;
+let sessionGeneration = 0;
+
+// A previous /me may already be in flight when another account signs in.
+function resetSessionCheck() {
+  sessionGeneration++;
+  checkAuthInFlight = null;
+  discardStaleAuthPrewarm();
+}
 
 // index.html prewarms /api/auth/me before the app boots. When that prewarm
 // ran while logged out it resolves to a 401, and AuthGuard consumes it on the
@@ -103,6 +112,25 @@ function discardStaleAuthPrewarm() {
   }
 }
 
+interface Session {
+  user: UserPublic;
+  setupStatus?: SetupStatus;
+  appearance?: AppearanceConfig;
+}
+
+function startSession(data: Session) {
+  resetSessionCheck();
+  return {
+    checking: false,
+    checkError: null,
+    authenticated: true,
+    user: data.user,
+    setupStatus: data.setupStatus ?? null,
+    appearance: data.appearance ?? null,
+    initialized: true,
+  };
+}
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   authenticated: false,
   user: null,
@@ -110,52 +138,38 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   appearance: null,
   initialized: null,
   checking: true,
+  checkError: null,
 
   login: async (username: string, password: string) => {
     // Message snapshots are user-scoped application data. Clear them before
     // switching users on a shared browser.
     useUsageStore.getState().reset();
     await clearMessageSnapshotCache();
-    const data = await api.post<{
-      success: boolean;
-      user: UserPublic;
-      setupStatus?: SetupStatus;
-      appearance?: AppearanceConfig;
-    }>('/api/auth/login', { username, password });
-    discardStaleAuthPrewarm();
-    set({
-      authenticated: true,
-      user: data.user,
-      setupStatus: data.setupStatus ?? null,
-      appearance: data.appearance ?? null,
-      initialized: true,
+    const data = await api.post<Session>('/api/auth/login', {
+      username,
+      password,
     });
+    set(startSession(data));
   },
 
   register: async (payload) => {
     // Same rationale as login: clear user-scoped message snapshots.
     useUsageStore.getState().reset();
     await clearMessageSnapshotCache();
-    const data = await api.post<{ success: boolean; user: UserPublic }>(
-      '/api/auth/register',
-      payload,
-    );
-    discardStaleAuthPrewarm();
-    set({
-      authenticated: true,
-      user: data.user,
-      setupStatus: null,
-      initialized: true,
-    });
+    const data = await api.post<Session>('/api/auth/register', payload);
+    set(startSession(data));
   },
 
   logout: async () => {
     await api.post('/api/auth/logout');
+    resetSessionCheck();
     // Clear AFTER server-side session invalidation so the next user on this
     // device cannot see this user's message snapshots.
     useUsageStore.getState().reset();
     await clearMessageSnapshotCache();
     set({
+      checking: false,
+      checkError: null,
       authenticated: false,
       user: null,
       setupStatus: null,
@@ -165,114 +179,95 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   checkStatus: async () => {
-    try {
-      const data = await api.get<{ initialized: boolean }>('/api/auth/status');
+    const generation = sessionGeneration;
+    const data = await api
+      .get<{ initialized: boolean }>('/api/auth/status')
+      .catch(() => ({ initialized: true }));
+    if (generation === sessionGeneration)
       set({ initialized: data.initialized });
-    } catch {
-      // If status endpoint fails, assume initialized (safe default)
-      set({ initialized: true });
-    }
   },
 
   setupAdmin: async (username: string, password: string) => {
-    const data = await api.post<{
-      success: boolean;
-      user: UserPublic;
-      setupStatus?: SetupStatus;
-      appearance?: AppearanceConfig;
-    }>('/api/auth/setup', { username, password });
-    discardStaleAuthPrewarm();
-    set({
-      authenticated: true,
-      user: data.user,
-      setupStatus: data.setupStatus ?? null,
-      appearance: data.appearance ?? null,
-      initialized: true,
+    const data = await api.post<Session>('/api/auth/setup', {
+      username,
+      password,
     });
+    set(startSession(data));
   },
 
   checkAuth: async () => {
     if (checkAuthInFlight) return checkAuthInFlight;
 
+    const generation = sessionGeneration;
+    const current = () => generation === sessionGeneration;
     checkAuthInFlight = (async () => {
-      set({ checking: true });
-      // index.html 在 HTML 解析阶段预发了 /api/auth/me（见 web/index.html），
-      // 这里一次性消费，省掉「入口 JS 执行完才发认证请求」的整跳串行。
-      // 任何异常都静默回落到下面的常规重试流程。
+      set({ checking: true, checkError: null });
+      const accept = (data: Session) => {
+        if (!current()) return;
+        if (!data?.user?.id) throw new Error('Invalid session response');
+        set({
+          authenticated: true,
+          user: data.user,
+          setupStatus: data.setupStatus ?? null,
+          appearance: data.appearance ?? null,
+          initialized: true,
+          checking: false,
+        });
+      };
+      const signedOut = async () => {
+        if (!current()) return;
+        await get().checkStatus();
+        if (!current()) return;
+        set({
+          authenticated: false,
+          user: null,
+          setupStatus: null,
+          appearance: null,
+          checking: false,
+        });
+      };
+      // Consume the HTML prefetch once. A missing or interrupted response
+      // falls back to the same bounded request as a later session check.
       const prewarm = (window as { __authPrewarm?: Promise<Response | null> })
         .__authPrewarm;
+      discardStaleAuthPrewarm();
       if (prewarm) {
-        (window as { __authPrewarm?: unknown }).__authPrewarm = undefined;
         try {
           const res = await prewarm;
-          if (res?.ok) {
-            const data = (await res.json()) as {
-              user: UserPublic;
-              setupStatus?: SetupStatus;
-              appearance?: AppearanceConfig;
-            };
-            set({
-              authenticated: true,
-              user: data.user,
-              setupStatus: data.setupStatus ?? null,
-              appearance: data.appearance ?? null,
-              initialized: true,
-              checking: false,
-            });
-            return;
-          }
-          if (res?.status === 401) {
-            await get().checkStatus();
-            set({
-              authenticated: false,
-              user: null,
-              setupStatus: null,
-              checking: false,
-            });
-            return;
-          }
+          if (res?.ok) return accept(await res.json());
+          if (res?.status === 401 || res?.status === 403) return signedOut();
         } catch {
-          /* fall through to the regular retry flow */
+          // Retry via the API client below.
         }
       }
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < 3 && current(); attempt++) {
         try {
-          const data = await api.get<{
-            user: UserPublic;
-            setupStatus?: SetupStatus;
-            appearance?: AppearanceConfig;
-          }>('/api/auth/me');
-          set({
-            authenticated: true,
-            user: data.user,
-            setupStatus: data.setupStatus ?? null,
-            appearance: data.appearance ?? null,
-            initialized: true,
-            checking: false,
-          });
-          return;
+          return accept(await api.get<Session>('/api/auth/me'));
         } catch (err) {
           const status =
             typeof err === 'object' && err !== null && 'status' in err
-              ? Number((err as { status?: unknown }).status)
+              ? Number(err.status)
               : NaN;
-          const retryable = status === 0 || status === 408;
-          if (!retryable || attempt === 2) {
-            // On auth failure, check if system is initialized
-            await get().checkStatus();
-            set({
-              authenticated: false,
-              user: null,
-              setupStatus: null,
-              checking: false,
-            });
-            return;
+          if (!current()) return;
+          if (status === 401 || status === 403) return signedOut();
+          if ((status === 0 || status === 408) && attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+            continue;
           }
-          await new Promise((resolve) => setTimeout(resolve, 1200));
+          // Never show protected content or discard the destination when
+          // the server cannot confirm the session.
+          set({
+            checking: false,
+            checkError:
+              status === 0 || status === 408
+                ? '连接超时或网络已断开。请检查网络后重试。'
+                : '服务暂时不可用，请稍后重试。',
+          });
+          return;
         }
       }
     })().finally(() => {
-      checkAuthInFlight = null;
+      if (current()) checkAuthInFlight = null;
     });
 
     return checkAuthInFlight;

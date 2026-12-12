@@ -145,8 +145,11 @@ export default {
           row.state = path.includes('approve-') ? 'approved' : 'denied';
       return Response.json({ ok: true });
     }
-    if (path === '/fixture/lose-artifact-ack') {
-      loseArtifactAck = true;
+    if (
+      path === '/fixture/lose-artifact-ack' ||
+      path === '/fixture/drop-artifact-ack'
+    ) {
+      loseArtifactAck = path.endsWith('/drop-artifact-ack') ? 'drop' : 'stall';
       return Response.json({ ok: true });
     }
     const header = request.headers.get('Authorization') ?? '';
@@ -406,7 +409,9 @@ export default {
           input.phase === 'execute' &&
           row?.state === 'completed'
         ) {
+          const mode = loseArtifactAck;
           loseArtifactAck = false;
+          if (mode === 'drop') return new Response(null, { status: 503 });
           let timer;
           return new Response(
             new ReadableStream({

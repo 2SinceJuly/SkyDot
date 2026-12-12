@@ -5,7 +5,7 @@ import {
   runDurableObjectAlarm,
   runInDurableObject,
 } from 'cloudflare:test';
-import { beforeEach, expect, test } from 'vitest';
+import { beforeEach, expect, test, vi } from 'vitest';
 import { BACKGROUND_CONTEXT as BG } from '@earendil-works/chord/context';
 import {
   GenerationTask,
@@ -282,6 +282,51 @@ test('provider timeout and model-step exhaustion are terminal and bounded', asyn
   const snapshot = (await (await call(limited)).json()) as any;
   expect(snapshot.steps).toBe(1);
   expect(await modelRequests()).toBe(2);
+});
+
+test('an idle event stream detaches at expiry without needing another publication', async () => {
+  const b = await provision();
+  // Sign with a nearly elapsed window, then use real workerd time for the stream.
+  const issuedAt = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 58_000);
+  let request: Request;
+  try {
+    request = await signedRequest(
+      secret,
+      b,
+      `https://gateway.fixture/internal/cloud-sessions/${b.session_id}/events`,
+      'GET',
+    );
+  } finally {
+    issuedAt.mockRestore();
+  }
+  const response = await exports.default.fetch(request);
+  expect(response.headers.get('Content-Type')).toBe('text/event-stream');
+  const reader = response.body!.getReader();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    expect(new TextDecoder().decode(first.value)).toContain(
+      '"event_sequence":0',
+    );
+    const end = await Promise.race([
+      reader.read(),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error('Idle stream stayed open after expiry')),
+          5_000,
+        );
+      }),
+    ]);
+    expect(end.done).toBe(true);
+  } finally {
+    clearTimeout(timeout);
+    await reader.cancel();
+  }
+  expect(await modelRequests()).toBe(0);
+  expect(
+    ((await (await call(b)).json()) as { inputs: unknown[] }).inputs,
+  ).toEqual([]);
 });
 
 test('native snapshot then ordered event batches and fresh reconciliation after detach', async () => {
@@ -1184,6 +1229,64 @@ test('Cloud approval waits persist without a live Harness and resume the origina
   await retry.json();
   expect(await modelRequests()).toBe(before);
   expect(input.request_id).toBe(completed!.inputs[0].id);
+});
+
+test('lost artifact receipts reconcile automatically without a new approval or a manual Alarm', async () => {
+  const { b, snapshot, authority } = await approvalFixture();
+  for (const action of ['approve-artifacts', 'drop-artifact-ack']) {
+    const response = await authority.fetch(
+      'https://authority.fixture/fixture/' + action,
+      { method: 'POST' },
+    );
+    expect(response.ok).toBe(true);
+    await response.json();
+  }
+  const decision = await call(b, '/approval-decisions', 'POST', {
+    request_id: snapshot.waits[0].approval_id,
+  });
+  expect(decision.status).toBe(200);
+  await decision.json();
+
+  // Once approved, a missed receipt is a transient transport problem. No user
+  // action should be needed to wake the same native checkpoint again.
+  let latest: ApprovalSnapshot | undefined;
+  await expect
+    .poll(
+      async () => {
+        latest = (await (await call(b)).json()) as ApprovalSnapshot;
+        return latest.inputs[0].status;
+      },
+      { timeout: 5000 },
+    )
+    .toBe('done');
+  expect(latest!.inputs[0].submission_id).toBe(
+    snapshot.inputs[0].submission_id,
+  );
+  expect(latest!.waits).toEqual([
+    expect.objectContaining({
+      approval_id: snapshot.waits[0].approval_id,
+      task_id: snapshot.waits[0].task_id,
+      state: 'done',
+    }),
+  ]);
+  const counts = (await (
+    await authority.fetch('https://authority.fixture/fixture/counts')
+  ).json()) as {
+    artifactEffects: number;
+    artifactRequests: { task_id: number; phase: string }[];
+  };
+  expect(counts.artifactEffects).toBe(1);
+  expect(
+    counts.artifactRequests.filter((row) => row.phase === 'propose'),
+  ).toHaveLength(1);
+  expect(
+    counts.artifactRequests.filter((row) => row.phase === 'execute'),
+  ).toHaveLength(2);
+  expect(
+    counts.artifactRequests.every(
+      (row) => row.task_id === snapshot.waits[0].task_id,
+    ),
+  ).toBe(true);
 });
 
 test('an approved effect interrupted before the tool checkpoint reconciles the same receipt after restart', async () => {

@@ -14,7 +14,11 @@ import {
 } from './product-runtime-store.js';
 import { listProductApprovals } from './approval-store.js';
 import { readApprovedArtifact } from './artifact-effect.js';
-import { renderGoalStep } from './goal-context.js';
+import {
+  GOAL_STEP_SENDER,
+  goalStepRequestId,
+  renderGoalStep,
+} from './goal-context.js';
 import { goalTeam } from './goal-team-store.js';
 import { executeGoalTeamStep } from './goal-team-runtime.js';
 
@@ -31,16 +35,17 @@ export async function executeGoalRuntimeStep(claim: ClaimedTaskRun) {
     JSON.stringify(initial.snapshot) !== JSON.stringify(snapshot)
   )
     throw new Error('Goal run snapshot binding changed');
-  runtime.bindGoalClaim(claim);
+  const pause = runtime.bindGoalClaim(claim);
   await runtime.reconcile(sessionId);
-  const requestId = `goal-run:${claim.id}`;
+  pause.throwIfAborted();
+  const requestId = goalStepRequestId(claim.id);
   let input = listProductInputs(sessionId).find(
     (row) => row.request_id === requestId,
   );
   if (!input) {
     await runtime.submit(sessionId, requestId, {
       sender: snapshot.owner_user_id,
-      senderName: 'Personal Goal',
+      senderName: GOAL_STEP_SENDER,
       followUpBehavior: 'queue',
       content: renderGoalStep(
         snapshot,
@@ -54,6 +59,7 @@ export async function executeGoalRuntimeStep(claim: ClaimedTaskRun) {
   }
   if (!input) throw new Error('Goal input admission not confirmed');
   for (;;) {
+    pause.throwIfAborted();
     runtime.authorize(sessionId, snapshot.owner_user_id);
     const active = assertGoalExecution(sessionId);
     if (getCloudPlacement(sessionId))

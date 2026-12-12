@@ -672,7 +672,14 @@ authRoutes.put('/password', authMiddleware, async (c) => {
     validation.data.current_password,
     fullUser.password_hash,
   );
-  if (!match) return c.json({ error: 'Current password is incorrect' }, 401);
+  if (!match)
+    return c.json(
+      {
+        error: 'Current password is incorrect',
+        code: 'CURRENT_PASSWORD_INCORRECT',
+      },
+      401,
+    );
   if (validation.data.current_password === validation.data.new_password) {
     return c.json(
       { error: 'New password must be different from current password' },

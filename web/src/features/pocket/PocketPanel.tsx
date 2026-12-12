@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Smartphone } from 'lucide-react';
+import {
+  sessionExecutionState,
+  sessionStatusLabel,
+} from './durable-status-copy';
 import { DurableQueue } from './DurableQueue';
 import { useDurableControl } from './useDurableControl';
 import { SessionMcpTools } from './SessionMcpTools';
@@ -296,28 +300,24 @@ export function PocketPanel() {
 
   return (
     <>
-      {knownTarget &&
-        jid &&
-        agentId &&
-        agents.find((agent) => agent.id === agentId)?.runtime_kind ===
-          'pi-durable' && (
-          <div className="shrink-0 border-b p-3">
-            <DurableQueue
-              key={`queue:${draftKey}`}
-              jid={jid}
-              sessionId={agentId}
-              snapshot={control.snapshot}
-              refresh={control.refresh}
-            />
-            <SessionMcpTools
-              key={`mcp:${draftKey}`}
-              jid={jid}
-              sessionId={agentId}
-              rows={control.snapshot?.mcp_approvals ?? []}
-              refresh={control.refresh}
-            />
-          </div>
-        )}
+      {durable && jid && agentId && (
+        <div className="shrink-0 border-b p-3">
+          <DurableQueue
+            key={`queue:${draftKey}`}
+            jid={jid}
+            sessionId={agentId}
+            snapshot={control.snapshot}
+            refresh={control.refresh}
+          />
+          <SessionMcpTools
+            key={`mcp:${draftKey}`}
+            jid={jid}
+            sessionId={agentId}
+            rows={control.snapshot?.mcp_approvals ?? []}
+            refresh={control.refresh}
+          />
+        </div>
+      )}
       {knownTarget &&
         jid &&
         agentId &&
@@ -352,6 +352,17 @@ export function PocketPanel() {
                   ? `${group?.name} · ${agentId ? agents.find((a) => a.id === agentId)?.name : '主会话'}`
                   : '请先打开需要接续的会话'}
               </h3>
+              {durable && (
+                <p
+                  role="status"
+                  aria-label="持久执行状态"
+                  className="text-sm text-muted-foreground"
+                >
+                  {control.reconnecting
+                    ? '连接中断，正在重新核对状态'
+                    : `${sessionStatusLabel(sessionExecutionState(control.snapshot, control.progress))} · ${queueLabel}`}
+                </p>
+              )}
               <label className="block text-sm" htmlFor="pocket-origin">
                 远程 HTTPS 地址（可选，不含路径）
               </label>

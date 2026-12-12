@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, Eye, Pencil, RefreshCw, X } from 'lucide-react';
 import { ScheduledTask, TaskRunLog, useTasksStore } from '../../stores/tasks';
@@ -134,8 +134,46 @@ function formatDuration(ms: number): string {
   return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
 }
 
+// datetime-local expects wall-clock fields without an offset. Keep the
+// original instant if the user only edits other fields, even across DST folds.
+function localScheduleTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, -1)
+    .replace(/(\.000|:00\.000)$/, '');
+}
+
+// Snapshot the revision and every editable field together. Background refreshes
+// can still update run history without rewriting an open draft.
+function taskDraft(task: ScheduledTask) {
+  const interval = decomposeInterval(
+    task.schedule_type === 'interval' ? task.schedule_value : '',
+  );
+  return {
+    revision: task.revision,
+    once:
+      task.schedule_type === 'once'
+        ? localScheduleTime(task.schedule_value)
+        : '',
+    intervalNum: interval.num,
+    intervalUnit: interval.unitMs,
+    prompt: task.prompt,
+    script_command: task.script_command || '',
+    schedule_type: task.schedule_type,
+    schedule_value: task.schedule_type === 'cron' ? task.schedule_value : '',
+    notify_channels: task.notify_channels ?? null,
+    chat_jid: task.chat_jid,
+    execution_mode: (task.execution_type === 'script'
+      ? 'host'
+      : (task.execution_mode ?? 'container')) as TaskExecutionMode,
+    context_mode: task.context_mode,
+  };
+}
+
 export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
-  const { updateTask, loadLogs, logs } = useTasksStore();
+  const { updateTask, loadLogs, logs, timezone } = useTasksStore();
 
   const connectedChannels = useConnectedChannels();
   const groupNames = useTasksStore((s) => s.groupNames);
@@ -176,48 +214,9 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
 
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [editForm, setEditForm] = useState({
-    prompt: task.prompt,
-    script_command: task.script_command || '',
-    schedule_type: task.schedule_type,
-    schedule_value: task.schedule_value,
-    notify_channels: task.notify_channels ?? null,
-    chat_jid: task.chat_jid,
-    execution_mode: (task.execution_type === 'script'
-      ? 'host'
-      : (task.execution_mode ?? 'container')) as TaskExecutionMode,
-    context_mode: task.context_mode,
-  });
+  const [editForm, setEditForm] = useState(() => taskDraft(task));
 
-  // Interval editing: decompose ms into number + unit
-  const initialInterval = useMemo(
-    () => decomposeInterval(task.schedule_value),
-    [task.schedule_value],
-  );
-  const [intervalNum, setIntervalNum] = useState(initialInterval.num);
-  const [intervalUnit, setIntervalUnit] = useState(initialInterval.unitMs);
-
-  // Sync form when task prop changes (e.g. after save)
-  useEffect(() => {
-    if (!editing) {
-      setEditForm({
-        prompt: task.prompt,
-        script_command: task.script_command || '',
-        schedule_type: task.schedule_type,
-        schedule_value: task.schedule_value,
-        notify_channels: task.notify_channels ?? null,
-        chat_jid: task.chat_jid,
-        execution_mode: (task.execution_type === 'script'
-          ? 'host'
-          : (task.execution_mode ?? 'container')) as TaskExecutionMode,
-        context_mode: task.context_mode,
-      });
-      const decomposed = decomposeInterval(task.schedule_value);
-      setIntervalNum(decomposed.num);
-      setIntervalUnit(decomposed.unitMs);
-    }
-  }, [task, editing]);
-
+  const stale = editing && editForm.revision !== task.revision;
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -228,10 +227,38 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
       if (editForm.schedule_type !== task.schedule_type)
         fields.schedule_type = editForm.schedule_type;
       // For interval type, compute ms from number + unit
-      const effectiveValue =
-        editForm.schedule_type === 'interval' && intervalNum
-          ? String(parseInt(intervalNum, 10) * parseInt(intervalUnit, 10))
-          : editForm.schedule_value;
+      let effectiveValue =
+        editForm.schedule_type === 'interval'
+          ? String(
+              Math.round(
+                Number(editForm.intervalNum) * Number(editForm.intervalUnit),
+              ),
+            )
+          : editForm.schedule_value.trim();
+      if (
+        editForm.schedule_type === 'interval' &&
+        (!Number.isSafeInteger(Number(effectiveValue)) ||
+          Number(effectiveValue) < 60000)
+      ) {
+        showToast('无法保存', '执行间隔至少为 1 分钟。');
+        return;
+      }
+      if (editForm.schedule_type === 'once') {
+        const date = new Date(editForm.once);
+        if (Number.isNaN(date.getTime())) {
+          showToast('无法保存', '请选择有效的执行时间。');
+          return;
+        }
+        effectiveValue =
+          task.schedule_type === 'once' &&
+          localScheduleTime(task.schedule_value) === editForm.once
+            ? task.schedule_value
+            : date.toISOString();
+      }
+      if (!effectiveValue) {
+        showToast('无法保存', '请先设置执行时间。');
+        return;
+      }
       if (effectiveValue !== task.schedule_value)
         fields.schedule_value = effectiveValue;
       // notify_channels: compare serialized
@@ -252,18 +279,17 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
         fields.context_mode = editForm.context_mode;
 
       if (Object.keys(fields).length > 0) {
-        await updateTask(task.id, fields);
+        await updateTask(task.id, fields, editForm.revision);
         showToast('保存成功', '任务已更新');
       }
       setEditing(false);
     } catch (error) {
       const apiError = error as ApiError;
-      if (apiError.status === 409) {
-        showToast(
-          '任务已被其他操作修改',
-          '为避免覆盖最新配置，已退出编辑并重新加载。',
-        );
-        setEditing(false);
+      if (
+        apiError.status === 409 &&
+        apiError.body?.code === 'TASK_REVISION_CONFLICT'
+      ) {
+        showToast('任务已更新', '当前草稿已保留，请核对最新配置后再编辑。');
         await useTasksStore.getState().loadTasks();
       } else {
         showToast('保存失败', apiError.message || '请稍后重试');
@@ -271,25 +297,6 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
     } finally {
       setSaving(false);
     }
-  };
-
-  const handleCancel = () => {
-    setEditForm({
-      prompt: task.prompt,
-      script_command: task.script_command || '',
-      schedule_type: task.schedule_type,
-      schedule_value: task.schedule_value,
-      notify_channels: task.notify_channels ?? null,
-      chat_jid: task.chat_jid,
-      execution_mode: (task.execution_type === 'script'
-        ? 'host'
-        : (task.execution_mode ?? 'container')) as TaskExecutionMode,
-      context_mode: task.context_mode,
-    });
-    const decomposed = decomposeInterval(task.schedule_value);
-    setIntervalNum(decomposed.num);
-    setIntervalUnit(decomposed.unitMs);
-    setEditing(false);
   };
 
   const connectedKeys = Object.keys(connectedChannels).filter(
@@ -388,42 +395,54 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
   };
 
   return (
-    <div className="p-4 bg-background space-y-4">
+    <div className="@container/task space-y-4 bg-background px-3 pb-4">
       {/* Edit Toggle */}
-      <div className="flex items-center justify-end gap-2">
+      <div
+        className={`-mx-3 flex items-center justify-end gap-2 bg-background px-3 py-1 ${editing ? 'sticky top-0 z-10 border-b border-border' : ''}`}
+      >
         {editing ? (
           <>
+            <span className="mr-auto text-sm font-medium">编辑任务</span>
             <button
-              onClick={handleCancel}
+              onClick={() => setEditing(false)}
               disabled={saving}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-muted-foreground bg-muted hover:bg-muted/80 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex min-h-11 items-center gap-1 px-3 py-1.5 text-xs font-medium text-muted-foreground bg-muted hover:bg-muted/80 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
             >
               <X className="w-3.5 h-3.5" /> 取消
             </button>
             <button
               onClick={handleSave}
-              disabled={saving}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-primary hover:bg-primary/90 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              disabled={saving || stale}
+              className="inline-flex min-h-11 items-center gap-1 px-3 py-1.5 text-xs font-medium text-primary-foreground bg-primary hover:bg-primary/90 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
             >
               <Check className="w-3.5 h-3.5" /> {saving ? '保存中...' : '保存'}
             </button>
           </>
         ) : task.deleted_at || task.permissions?.can_edit === false ? null : (
           <button
-            onClick={() => setEditing(true)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-primary hover:bg-brand-50 rounded-lg transition-colors cursor-pointer"
+            onClick={() => {
+              setEditForm(taskDraft(task));
+              setEditing(true);
+            }}
+            className="inline-flex min-h-11 items-center gap-1 px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-primary hover:bg-brand-50 rounded-lg transition-colors cursor-pointer"
           >
             <Pencil className="w-3.5 h-3.5" /> 编辑
           </button>
         )}
       </div>
 
+      {stale && (
+        <p className="text-sm text-destructive" role="alert">
+          任务已在别处更新。请先复制需要保留的修改，再点「取消」查看最新配置。
+        </p>
+      )}
+
       {task.permissions && (
         <div className="rounded-lg border border-border bg-card p-3">
           <div className="mb-2 text-sm font-medium text-foreground">
             权限与执行范围
           </div>
-          <div className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2 text-sm @lg/task:grid-cols-2">
             <div>
               <span className="text-muted-foreground">文件范围：</span>
               当前工作区目录
@@ -457,6 +476,7 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
           <div className="text-xs text-muted-foreground mb-2">脚本命令</div>
           {editing ? (
             <textarea
+              aria-label="脚本命令"
               value={editForm.script_command}
               onChange={(e) =>
                 setEditForm({ ...editForm, script_command: e.target.value })
@@ -478,16 +498,19 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
       {/* Full Prompt / Description */}
       <div>
         <div className="text-xs text-muted-foreground mb-2">
-          {task.execution_type === 'script' ? '任务描述' : '完整 Prompt'}
+          {task.execution_type === 'script' ? '任务描述' : '任务提示词'}
         </div>
         {editing ? (
           <textarea
+            aria-label={
+              task.execution_type === 'script' ? '任务描述' : '任务提示词'
+            }
             value={editForm.prompt}
             onChange={(e) =>
               setEditForm({ ...editForm, prompt: e.target.value })
             }
-            rows={6}
-            className="w-full text-sm text-foreground bg-card px-3 py-2 rounded border border-border resize-y min-h-[160px] max-h-[400px] overflow-y-auto focus:outline-none focus:ring-1 focus:ring-primary"
+            rows={4}
+            className="w-full text-sm text-foreground bg-card px-3 py-2 rounded border border-border resize-y min-h-24 max-h-[400px] overflow-y-auto focus:outline-none focus:ring-1 focus:ring-primary"
           />
         ) : (
           task.prompt && (
@@ -499,7 +522,7 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
       </div>
 
       {/* Schedule Details */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 @lg/task:grid-cols-2 [&_select]:min-h-11 [&_input]:min-h-11">
         <div>
           <div className="text-xs text-muted-foreground mb-1">执行方式</div>
           <div className="text-sm text-foreground">
@@ -511,13 +534,15 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
           <div className="text-xs text-muted-foreground mb-1">调度类型</div>
           {editing ? (
             <select
+              aria-label="调度类型"
               value={editForm.schedule_type}
-              onChange={(e) =>
+              onChange={(e) => {
+                const type = e.target.value as ScheduledTask['schedule_type'];
                 setEditForm({
                   ...editForm,
-                  schedule_type: e.target.value as 'cron' | 'interval' | 'once',
-                })
-              }
+                  schedule_type: type,
+                });
+              }}
               className="w-full text-sm text-foreground bg-card px-2 py-1 rounded border border-border focus:outline-none focus:ring-1 focus:ring-primary"
             >
               <option value="cron">Cron 表达式</option>
@@ -537,21 +562,28 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
           <div className="text-xs text-muted-foreground mb-1">
             {scheduleLabel()}
           </div>
-          {editing && isAdmin ? (
+          {editing ? (
             <>
               {editForm.schedule_type === 'interval' ? (
                 <div className="flex gap-2">
                   <input
+                    aria-label="执行间隔"
+                    step="any"
                     type="number"
                     min="1"
-                    value={intervalNum}
-                    onChange={(e) => setIntervalNum(e.target.value)}
-                    className="flex-1 text-sm text-foreground bg-card px-2 py-1 rounded border border-border font-mono focus:outline-none focus:ring-1 focus:ring-primary"
+                    value={editForm.intervalNum}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, intervalNum: e.target.value })
+                    }
+                    className="min-w-0 flex-1 text-sm text-foreground bg-card px-2 py-1 rounded border border-border font-mono focus:outline-none focus:ring-1 focus:ring-primary"
                     placeholder="数值"
                   />
                   <select
-                    value={intervalUnit}
-                    onChange={(e) => setIntervalUnit(e.target.value)}
+                    aria-label="间隔单位"
+                    value={editForm.intervalUnit}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, intervalUnit: e.target.value })
+                    }
                     className="w-20 text-sm text-foreground bg-card px-2 py-1 rounded border border-border focus:outline-none focus:ring-1 focus:ring-primary"
                   >
                     {INTERVAL_UNITS.map((u) => (
@@ -561,9 +593,28 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
                     ))}
                   </select>
                 </div>
+              ) : editForm.schedule_type === 'once' ? (
+                <>
+                  <input
+                    type="datetime-local"
+                    step="any"
+                    aria-label="执行时间"
+                    value={editForm.once}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, once: e.target.value })
+                    }
+                    className="w-full min-w-0 rounded border border-border bg-card px-2 py-1 text-sm text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                  />
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    本地时间（{Intl.DateTimeFormat().resolvedOptions().timeZone}
+                    ）
+                  </p>
+                </>
               ) : (
                 <input
                   type="text"
+                  aria-label={scheduleLabel()}
+                  placeholder="例如 0 9 * * *"
                   value={editForm.schedule_value}
                   onChange={(e) =>
                     setEditForm({ ...editForm, schedule_value: e.target.value })
@@ -573,7 +624,7 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
               )}
               {editForm.schedule_type === 'cron' && (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  格式: 分 时 日 月 星期（北京时间）
+                  分 时 日 月 星期（{timezone}）
                 </p>
               )}
             </>
@@ -581,7 +632,8 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
             <div className="text-sm text-foreground">
               {task.schedule_type === 'cron' ? (
                 <code className="text-xs bg-muted px-1.5 py-0.5 rounded text-muted-foreground">
-                  {task.schedule_value}
+                  {task.schedule_value ||
+                    (task.status === 'parsing' ? '正在解析…' : '未设置')}
                 </code>
               ) : (
                 formatScheduleValue(task.schedule_type, task.schedule_value)
@@ -611,6 +663,7 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
           {editing && isAdmin ? (
             <>
               <select
+                aria-label="执行模式"
                 value={editForm.execution_mode}
                 disabled={task.execution_type === 'script' || adminHostOnlyMode}
                 onChange={(event) =>
@@ -657,6 +710,7 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
           <div className="text-xs text-muted-foreground mb-1">会话模式</div>
           {editing ? (
             <select
+              aria-label="会话模式"
               value={editForm.context_mode}
               onChange={(e) =>
                 setEditForm({
@@ -681,6 +735,7 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
           {editing && !lockWorkspace ? (
             <>
               <select
+                aria-label="所属工作区"
                 value={editForm.chat_jid}
                 onChange={(event) => {
                   const chatJid = event.target.value;
@@ -742,12 +797,17 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
               )}
             </>
           ) : (
-            <div className="text-sm text-foreground inline-flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-sm text-foreground">
               <ChannelBadge channelType={task.chat_jid.split(':')[0]} />
-              <span>{groupNames[task.chat_jid] || task.chat_jid}</span>
-              <span className="text-xs text-muted-foreground">
-                ({task.chat_jid.split(':').slice(1).join(':')})
+              <span title={task.chat_jid}>
+                {groupNames[task.chat_jid] || task.chat_jid}
               </span>
+              {!task.chat_jid.startsWith('web:') &&
+                groupNames[task.chat_jid] && (
+                  <span className="break-all text-xs text-muted-foreground">
+                    ({task.chat_jid.split(':').slice(1).join(':')})
+                  </span>
+                )}
             </div>
           )}
         </div>
@@ -756,9 +816,10 @@ export function TaskDetail({ task, lockWorkspace = false }: TaskDetailProps) {
           <div className="text-xs text-muted-foreground mb-1">工作区目录</div>
           <Link
             to={`/chat/${task.group_folder}`}
+            title={task.group_folder}
             className="text-sm text-primary hover:underline"
           >
-            {task.group_folder}
+            {lockWorkspace ? '打开工作区对话' : task.group_folder}
           </Link>
         </div>
 

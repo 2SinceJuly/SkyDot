@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { Card, CardContent } from '@/components/ui/card';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { Navigate, useLocation } from 'react-router-dom';
+import { Button } from '@/components/ui/button';
 import { type Permission, useAuthStore } from '../../stores/auth';
 import { LogoLoading } from '../common/LogoLoading';
+
+// Only the outer guard owns session initialization. Rechecking inside a
+// permission route would unmount the entire layout (including that guard).
+const SessionBoundary = createContext(false);
 
 interface AuthGuardProps {
   children: React.ReactNode;
@@ -17,17 +21,31 @@ export function AuthGuard({
   requiredPermission,
   requiredAnyPermissions,
 }: AuthGuardProps) {
-  const { authenticated, checking, checkAuth, user, initialized, setupStatus, hasPermission } = useAuthStore();
+  const {
+    authenticated,
+    checking,
+    checkError,
+    checkAuth,
+    user,
+    initialized,
+    setupStatus,
+    hasPermission,
+  } = useAuthStore();
   const location = useLocation();
-  const navigate = useNavigate();
+  const nested = useContext(SessionBoundary);
   const checkedRef = useRef(false);
+  // A manual sign-out must not pass the previous account's route to the next user.
+  const hadSession = useRef(authenticated);
+  useEffect(() => {
+    if (authenticated) hadSession.current = true;
+  }, [authenticated]);
   const [timedOut, setTimedOut] = useState(false);
 
   useEffect(() => {
-    if (checkedRef.current) return;
+    if (nested || checkedRef.current) return;
     checkedRef.current = true;
     void checkAuth();
-  }, [checkAuth]);
+  }, [checkAuth, nested]);
 
   useEffect(() => {
     if (!checking) {
@@ -38,39 +56,28 @@ export function AuthGuard({
     return () => window.clearTimeout(timer);
   }, [checking]);
 
-  if (checking) {
-    if (timedOut) {
-      return (
-        <div className="min-h-screen bg-background flex items-center justify-center p-6">
-          <Card className="max-w-md text-center">
-            <CardContent>
-              <h2 className="text-lg font-semibold text-foreground mb-2">页面初始化超时</h2>
-              <p className="text-sm text-muted-foreground mb-4">
-                后端可能刚启动或浏览器缓存异常，请先刷新页面；若仍失败，重新登录。
-              </p>
-              <div className="flex items-center justify-center gap-3">
-                <button
-                  onClick={() => window.location.reload()}
-                  className="px-4 py-2 text-sm rounded-lg bg-primary text-white hover:bg-primary/90"
-                >
-                  刷新页面
-                </button>
-                <button
-                  onClick={() => {
-                    navigate('/login', { replace: true });
-                  }}
-                  className="px-4 py-2 text-sm rounded-lg border border-border text-foreground hover:bg-muted"
-                >
-                  去登录页
-                </button>
-              </div>
-            </CardContent>
-          </Card>
+  if (checkError || (checking && timedOut)) {
+    return (
+      <main className="flex min-h-dvh flex-col items-center justify-center gap-4 p-6 text-center">
+        <div role="alert">
+          <h1 className="text-xl font-medium">暂时无法确认登录状态</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {checkError ?? '连接时间较长，可以继续等待或刷新页面。'}
+          </p>
         </div>
-      );
-    }
-    return <LogoLoading full />;
+        {checking ? (
+          <Button className="h-11" onClick={() => window.location.reload()}>
+            刷新页面
+          </Button>
+        ) : (
+          <Button className="h-11" onClick={() => void checkAuth()}>
+            重新连接
+          </Button>
+        )}
+      </main>
+    );
   }
+  if (checking) return <LogoLoading full label="正在确认登录状态…" />;
 
   // System not initialized — redirect to setup page
   if (initialized === false) {
@@ -78,7 +85,23 @@ export function AuthGuard({
   }
 
   if (!authenticated) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+    return (
+      <Navigate
+        to="/login"
+        state={
+          hadSession.current
+            ? null
+            : {
+                from: {
+                  pathname: location.pathname,
+                  search: location.search,
+                  hash: location.hash,
+                },
+              }
+        }
+        replace
+      />
+    );
   }
 
   // Users with must_change_password go to settings
@@ -87,7 +110,12 @@ export function AuthGuard({
   }
 
   // Admin onboarding: force provider setup flow before entering full app.
-  if (user?.role === 'admin' && setupStatus?.needsSetup && location.pathname !== '/setup/providers') {
+  if (
+    !user?.must_change_password &&
+    user?.role === 'admin' &&
+    setupStatus?.needsSetup &&
+    location.pathname !== '/setup/providers'
+  ) {
     return <Navigate to="/setup/providers" replace />;
   }
 
@@ -104,5 +132,7 @@ export function AuthGuard({
     if (!matched) return <Navigate to="/chat" replace />;
   }
 
-  return <>{children}</>;
+  return (
+    <SessionBoundary.Provider value={true}>{children}</SessionBoundary.Provider>
+  );
 }

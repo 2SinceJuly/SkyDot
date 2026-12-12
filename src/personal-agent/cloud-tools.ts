@@ -12,6 +12,7 @@ import {
 } from '../bot-groups/member-inbox-store.js';
 import { z } from 'zod';
 import { assertCloudAuthority } from './cloud-authority.js';
+import { getProductRuntimeService } from './product-runtime.js';
 import { CloudError, digest, type CloudScope } from './cloud-wire.js';
 import { readPersonalMemoryForSession } from './personal-memory.js';
 import { CloudExecutionRefSchema } from './product-runtime-store.js';
@@ -133,7 +134,7 @@ export async function cloudTool(
     input.parameters_digest !== (await digest(JSON.stringify(input.parameters)))
   )
     throw new CloudError(409, 'CLOUD_TOOL_INTENT_CONFLICT');
-  authorize();
+  const revision = authorize().runtime.revision;
   // Existing helper enforces Home/source ownership, destination grants, exact
   // approved revisions, active users/Workspaces, expiration and read auditing.
   let output;
@@ -192,7 +193,12 @@ export async function cloudTool(
             input.task_id,
             input.parameters.query,
           );
-  authorize();
+  const current = authorize();
+  if (
+    input.name === 'create_approved_artifact' &&
+    current.runtime.revision !== revision
+  )
+    getProductRuntimeService().onCloudApprovalChanged(scope.session_id);
   if (
     input.name === 'create_approved_artifact' &&
     input.member &&

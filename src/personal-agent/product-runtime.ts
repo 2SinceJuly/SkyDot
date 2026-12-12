@@ -105,6 +105,7 @@ import {
   QueueCommandSchema,
   type PreparedQueueCommand,
 } from './queue-control.js';
+import { goalStepChatText } from './goal-context.js';
 import { projectDurableSession } from './session-projection.js';
 import {
   durableBudgetExceededMessage,
@@ -115,6 +116,7 @@ import {
 } from './durable-execution-budget.js';
 import {
   durableProgressFromLive,
+  type DurableLiveHint,
   type DurableProgress,
 } from './durable-progress.js';
 import {
@@ -206,7 +208,7 @@ import {
   ProductRuntimeConflict,
   admitQueueControl,
   listQueueControls,
-  isCancelledProductInput,
+  cancelledSubmissions,
   finishQueueControl,
   effectiveProductInput,
   effectiveProductQueueMode,
@@ -331,31 +333,13 @@ export class ProductRuntimeService {
   }
   private publications = new Map<string, Promise<void>>();
   private published = new Map<string, number>();
-  private liveHints = new Map<
-    string,
-    {
-      busy: boolean;
-      partialText: string;
-      retrying: boolean;
-      tools: { name: string; status: string }[];
-      queueLength: number;
-    }
-  >();
+  private liveHints = new Map<string, DurableLiveHint>();
   /** Last committed/progressing change per Durable session. */
   private readonly progressAt = new Map<string, number>();
   /** Sessions already failed by the watchdog; retry needs a new admission. */
   private readonly stalledSessions = new Set<string>();
 
-  private publishUpdate(
-    sessionId: string,
-    live?: {
-      busy: boolean;
-      partialText: string;
-      retrying: boolean;
-      tools: { name: string; status: string }[];
-      queueLength: number;
-    },
-  ) {
+  private publishUpdate(sessionId: string, live?: DurableLiveHint) {
     if (live) this.liveHints.set(sessionId, live);
     const previous = this.publications.get(sessionId) ?? Promise.resolve();
     const work = previous
@@ -399,7 +383,7 @@ export class ProductRuntimeService {
   }
   private goalClaims = new Map<
     string,
-    { runId: string; owner: string; token: number }
+    { runId: string; owner: string; token: number; pause: AbortController }
   >();
   bindGoalClaim(claim: ClaimedTaskRun) {
     const snapshot = claim.definition_snapshot.personal_goal;
@@ -412,11 +396,14 @@ export class ProductRuntimeService {
       current.lease_token !== claim.lease_token
     )
       throw new Error('Goal claim is no longer current');
+    const pause = new AbortController();
     this.goalClaims.set(snapshot.session_id, {
       runId: claim.id,
       owner: claim.lease_owner,
       token: claim.lease_token,
+      pause,
     });
+    return pause.signal;
   }
   private assertGoalAuthority(sessionId: string) {
     const current = assertGoalExecution(sessionId);
@@ -424,6 +411,7 @@ export class ProductRuntimeService {
       const local = this.goalClaims.get(sessionId);
       if (
         !local ||
+        local.pause.signal.aborted ||
         local.runId !== current.run_id ||
         local.owner !== current.lease_owner ||
         local.token !== current.lease_token
@@ -623,9 +611,15 @@ export class ProductRuntimeService {
     } catch {
       return null;
     }
-    const latest = inputs.at(-1);
-    if (!latest || latest.state !== 'failed') return null;
-    return productInputFailure(latest);
+    if (inputs.at(-1)?.state !== 'failed') return null;
+    const cancelled = cancelledSubmissions(listQueueControls(sessionId));
+    for (let index = inputs.length - 1; index >= 0; index--) {
+      const row = inputs[index];
+      if (row.submission_id !== null && cancelled.has(row.submission_id))
+        continue;
+      return row.state === 'failed' ? productInputFailure(row) : null;
+    }
+    return null;
   }
   private progressFor(sessionId: string): DurableProgress | undefined {
     let pending = 0;
@@ -639,6 +633,9 @@ export class ProductRuntimeService {
     const live = this.liveHints.get(sessionId);
     const failure = this.latestFailure(sessionId);
     if (!live && pending === 0 && !failure) return undefined;
+    // Only the Worker has the live Cloud queue and wait checkpoint. Invalidate
+    // the view so clients fetch it instead of merging a partial local hint.
+    if (!live && getCloudPlacement(sessionId)) return undefined;
     return durableProgressFromLive(
       live ?? {
         busy: false,
@@ -1400,11 +1397,7 @@ export class ProductRuntimeService {
         const verifyTool = await authorizeTool('create_approved_artifact', api);
         const control = memberEffectControl(sessionId);
         const savedControl = control
-          ? await api.memo(
-              'skydot.member.effect-control.v1',
-              control,
-              context,
-            )
+          ? await api.memo('skydot.member.effect-control.v1', control, context)
           : undefined;
         const verifyArtifact = () => {
           verifyTool();
@@ -1978,6 +1971,7 @@ export class ProductRuntimeService {
           retrying: projected.retrying,
           tools: projected.tools.map(({ name, status }) => ({ name, status })),
           queueLength: projected.queue.length,
+          queueDigest: projected.queueDigest,
         });
       });
       this.progressAt.set(sessionId, Date.now());
@@ -2211,7 +2205,10 @@ export class ProductRuntimeService {
           chat_jid: `${runtime.workspace_jid}#agent:${sessionId}`,
           sender: payload.sender,
           sender_name: payload.senderName,
-          content: effectiveProductInput(input).content,
+          content: goalStepChatText(
+            input,
+            effectiveProductInput(input).content,
+          ),
           timestamp: input.created_at,
           is_from_me: false,
         },
@@ -2254,7 +2251,9 @@ export class ProductRuntimeService {
     );
     if (getCloudPlacement(input.session_id)) {
       try {
-        return await this.cloud.submit(input);
+        const receipt = await this.cloud.submit(input);
+        this.publishUpdate(input.session_id);
+        return receipt;
       } catch (error) {
         const execution = (JSON.parse(input.payload) as ProductInputPayload)
           .execution;
@@ -2418,13 +2417,16 @@ export class ProductRuntimeService {
       broadcastNewMessage(projected.chat_jid, projected, input.session_id);
       this.notifyDurable(input.session_id, 'complete', input.id);
     }
-    this.liveHints.set(input.session_id, {
-      busy: false,
-      partialText: '',
-      retrying: false,
-      tools: [],
-      queueLength: 0,
-    });
+    // Cancelling a queued follow-up must not clear an unrelated live turn.
+    if (result.completed || result.reason !== 'aborted') {
+      this.liveHints.set(input.session_id, {
+        busy: false,
+        partialText: '',
+        retrying: false,
+        tools: [],
+        queueLength: 0,
+      });
+    }
     await this.publishStatus(input.session_id);
     // The terminal revision must reach clients even if the native watch fired
     // before the failure receipt was committed.
@@ -2766,7 +2768,7 @@ export class ProductRuntimeService {
           chat_jid: `${runtime.workspace_jid}#agent:${row.session_id}`,
           sender: payload.sender,
           sender_name: payload.senderName,
-          content: payload.content,
+          content: goalStepChatText(edited, payload.content),
           timestamp: edited.created_at,
           is_from_me: false,
         },
@@ -2929,27 +2931,39 @@ export class ProductRuntimeService {
       }
     // SkyDot metadata is one transaction. The subsequent committed Harness
     // view may be newer; revision is an invalidation fence, not a distributed tx.
-    const metadata = readProductSnapshot(() => ({
-      runtime: this.authorize(sessionId, actorId),
-      inputs: listProductInputs(sessionId).map((input) => ({
-        ...input,
-        disposition: isCancelledProductInput(input) ? 'cancelled' : input.state,
-        failure: input.state === 'failed' ? productInputFailure(input) : null,
-      })),
-      approvals: listProductApprovals(sessionId, actorId),
-      mcp_approvals: listMcpApprovals(sessionId, actorId),
-      device_commands: listSessionDeviceCommands(sessionId),
-      controls: listQueueControls(sessionId)
-        .slice(-50)
-        .map((row) => ({
+    const metadata = readProductSnapshot(() => {
+      const runtime = this.authorize(sessionId, actorId);
+      const controls = listQueueControls(sessionId);
+      const cancelled = cancelledSubmissions(controls);
+      return {
+        runtime,
+        inputs: listProductInputs(sessionId).map((input) => {
+          // The native inbox reports a cancelled queue item as a failed input.
+          // Keep its receipt, but do not turn intentional cancellation into a run error.
+          const wasCancelled =
+            input.submission_id !== null && cancelled.has(input.submission_id);
+          return {
+            ...input,
+            disposition: wasCancelled ? ('cancelled' as const) : input.state,
+            failure:
+              !wasCancelled && input.state === 'failed'
+                ? productInputFailure(input)
+                : null,
+          };
+        }),
+        approvals: listProductApprovals(sessionId, actorId),
+        mcp_approvals: listMcpApprovals(sessionId, actorId),
+        device_commands: listSessionDeviceCommands(sessionId),
+        controls: controls.slice(-50).map((row) => ({
           id: row.id,
           requestId: row.request_id,
           state: row.state,
           action: (JSON.parse(row.payload) as PreparedQueueCommand).command
             .action,
         })),
-      goal: goalForProductSession(sessionId) ?? null,
-    }));
+        goal: goalForProductSession(sessionId) ?? null,
+      };
+    });
     const view =
       remote?.view ??
       (owner ? await owner.adapter.view(owner.conversationId) : null);
@@ -2959,9 +2973,13 @@ export class ProductRuntimeService {
     const activeInput = metadata.inputs.some(
       (input) => input.state === 'admitted' || input.state === 'submitted',
     );
-    const latestInput = metadata.inputs.at(-1);
-    const failure =
-      latestInput?.state === 'failed' ? productInputFailure(latestInput) : null;
+    let failure: DurableFailure | null = null;
+    for (let index = metadata.inputs.length - 1; index >= 0; index--) {
+      const input = metadata.inputs[index];
+      if (input.disposition === 'cancelled') continue;
+      failure = input.failure;
+      break;
+    }
     this.authorize(sessionId, actorId);
     return {
       ...metadata,
@@ -3133,10 +3151,19 @@ export class ProductRuntimeService {
     this.publishUpdate(sessionId);
     return result;
   }
+  onCloudApprovalChanged(sessionId: string) {
+    this.publishUpdate(sessionId);
+  }
   async resumeApproval(sessionId: string, actorId: string, approvalId: string) {
     this.authorize(sessionId, actorId);
-    if (getCloudPlacement(sessionId))
-      await this.cloud.resumeApproval(sessionId, approvalId);
+    if (getCloudPlacement(sessionId)) {
+      try {
+        await this.cloud.resumeApproval(sessionId, approvalId);
+      } finally {
+        // The local decision is committed even if the Worker wake is lost.
+        this.publishUpdate(sessionId);
+      }
+    }
   }
   async abort(sessionId: string, actorId: string) {
     const runtime = this.authorize(sessionId, actorId);
@@ -3346,8 +3373,8 @@ export class ProductRuntimeService {
       this.publishUpdate(sessionId);
       return;
     }
+    const current = this.goalClaims.get(sessionId);
     if (claim) {
-      const current = this.goalClaims.get(sessionId);
       if (
         current &&
         (current.runId !== claim.id ||
@@ -3355,6 +3382,15 @@ export class ProductRuntimeService {
           current.token !== claim.lease_token)
       )
         return;
+    } else if (
+      current &&
+      goalForProductSession(sessionId)?.status === 'paused'
+    ) {
+      // A pause and resume can both land between Scheduler polls. Keep this
+      // claim suspended so the next owner reconciles the same input on retry.
+      current.pause.abort(
+        new GoalExecutionPending('Paused Goal must reclaim its original run'),
+      );
     }
     await this.retireLocalOwner(sessionId);
   }

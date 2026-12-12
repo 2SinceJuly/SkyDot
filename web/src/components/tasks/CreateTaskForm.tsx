@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import { api } from '../../api/client';
+import { extractErrorMessage } from '../../utils/error';
 import { showToast } from '../../utils/toast';
 import {
   INTERVAL_UNITS,
@@ -49,6 +50,8 @@ export function CreateTaskForm({
   isAdmin,
   fixedChatJid,
 }: CreateTaskFormProps) {
+  const timezone = useTasksStore((s) => s.timezone);
+  const [submitError, setSubmitError] = useState('');
   const [mode, setMode] = useState<CreateMode>('ai');
 
   // --- AI mode state ---
@@ -229,6 +232,7 @@ export function CreateTaskForm({
   // --- AI mode handler ---
   const handleAiCreate = async () => {
     if (!aiDescription.trim()) return;
+    setSubmitError('');
     setAiSubmitting(true);
     try {
       // AI mode always sends context_mode — the execution_type (agent/script)
@@ -243,13 +247,10 @@ export function CreateTaskForm({
         body.chat_jid = chatJid;
       }
       await api.post('/api/tasks/ai', body);
-      showToast('任务已创建', 'AI 正在后台解析调度参数，稍后自动激活');
+      showToast('任务已创建', '正在解析执行时间。解析成功后将自动启用。');
       onClose();
     } catch (error) {
-      showToast(
-        '创建失败',
-        error instanceof Error ? error.message : '请稍后重试',
-      );
+      setSubmitError(extractErrorMessage(error));
     } finally {
       setAiSubmitting(false);
     }
@@ -276,15 +277,18 @@ export function CreateTaskForm({
     if (formData.scheduleType === 'cron') {
       if (!formData.scheduleValue.trim()) {
         newErrors.scheduleValue = '请输入 Cron 表达式';
-      } else if (formData.scheduleValue.trim().split(' ').length < 5) {
-        newErrors.scheduleValue = 'Cron 表达式格式错误（至少需要 5 个字段）';
+      } else if (
+        !formData.scheduleValue.trim().startsWith('@') &&
+        ![5, 6].includes(formData.scheduleValue.trim().split(/\s+/).length)
+      ) {
+        newErrors.scheduleValue = '请输入 5 或 6 个字段的 Cron 表达式。';
       }
     } else if (formData.scheduleType === 'interval') {
       if (!intervalNumber.trim()) {
         newErrors.scheduleValue = '请输入间隔数值';
       } else {
-        const num = parseInt(intervalNumber);
-        if (isNaN(num) || num <= 0)
+        const num = Number(intervalNumber);
+        if (!Number.isSafeInteger(num) || num <= 0)
           newErrors.scheduleValue = '间隔必须是正整数';
       }
     } else if (formData.scheduleType === 'once') {
@@ -307,14 +311,13 @@ export function CreateTaskForm({
     let finalScheduleValue = formData.scheduleValue;
     if (formData.scheduleType === 'interval') {
       finalScheduleValue = String(
-        parseInt(intervalNumber, 10) * parseInt(intervalUnit, 10),
+        Number(intervalNumber) * Number(intervalUnit),
       );
     } else if (formData.scheduleType === 'once') {
       finalScheduleValue = new Date(onceDateTime).toISOString();
     }
     setSubmitting(true);
-    // Clear any lingering store error so we can detect whether this submit failed.
-    useTasksStore.setState({ error: null });
+    setSubmitError('');
     try {
       await onSubmit({
         prompt: formData.prompt,
@@ -329,15 +332,8 @@ export function CreateTaskForm({
         chatJid: chatJid || undefined,
         contextMode: !isScript ? contextMode : undefined,
       });
-      // The store swallows API errors into state.error; surface it as a toast
-      // so the user sees why the submit failed. TasksPage keeps the form open
-      // whenever state.error is set.
-      const storeError = useTasksStore.getState().error;
-      if (storeError) {
-        showToast('创建失败', storeError);
-      }
     } catch (error) {
-      console.error('Failed to create task:', error);
+      setSubmitError(extractErrorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -425,11 +421,22 @@ export function CreateTaskForm({
             <X className="w-5 h-5" />
           </button>
         </div>
+        {submitError && (
+          <p
+            role="alert"
+            className="p-2 text-sm text-[var(--danger-foreground)]"
+          >
+            {submitError}
+          </p>
+        )}
 
         {/* Mode Tabs */}
         <div className="flex border-b border-border">
           <button
-            onClick={() => setMode('ai')}
+            onClick={() => {
+              setSubmitError('');
+              setMode('ai');
+            }}
             className={cn(
               'flex-1 flex items-center justify-center gap-2 px-4 py-3 text-sm font-medium transition-colors cursor-pointer',
               mode === 'ai'
@@ -441,7 +448,10 @@ export function CreateTaskForm({
             AI 智能创建
           </button>
           <button
-            onClick={() => setMode('manual')}
+            onClick={() => {
+              setSubmitError('');
+              setMode('manual');
+            }}
             className={cn(
               'flex-1 flex items-center justify-center gap-2 px-4 py-3 text-sm font-medium transition-colors cursor-pointer',
               mode === 'manual'
@@ -690,7 +700,7 @@ export function CreateTaskForm({
                     placeholder="例如: 0 9 * * * (每天 9 点)"
                   />
                   <p className="mt-1 text-xs text-muted-foreground">
-                    格式: 分 时 日 月 星期（北京时间 UTC+8）。常用:{' '}
+                    分 时 日 月 星期（{timezone}）。常用示例{' '}
                     <code className="bg-muted px-1 rounded">*/5 * * * *</code>{' '}
                     每5分钟,{' '}
                     <code className="bg-muted px-1 rounded">0 9 * * 1-5</code>{' '}
@@ -738,12 +748,14 @@ export function CreateTaskForm({
                 <>
                   <Input
                     type="datetime-local"
+                    aria-label="执行时间"
                     value={onceDateTime}
                     onChange={(e) => setOnceDateTime(e.target.value)}
                     className={cn(errors.scheduleValue && 'border-red-500')}
                   />
                   <p className="mt-1 text-xs text-muted-foreground">
-                    选择任务的执行时间
+                    本地时间（{Intl.DateTimeFormat().resolvedOptions().timeZone}
+                    ）
                   </p>
                 </>
               )}

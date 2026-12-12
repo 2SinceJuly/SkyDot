@@ -213,11 +213,15 @@ test('quick Bot creation reaches its first chat at desktop/mobile widths and sur
         );
         await page.goto(fixture.origin + '/bots?view=team');
         expect((await (await available).json()).enabled).toBe(false);
+        const team = page.getByRole('region', {
+          name: '团队成员',
+          exact: true,
+        });
         await expect(
-          page.getByRole('button', { name, exact: true }),
+          team.getByRole('button', { name, exact: true }),
         ).toBeVisible();
         await expect(
-          page
+          team
             .getByRole('article')
             .filter({ has: page.getByRole('button', { name, exact: true }) })
             .getByRole('button', { name: '开始对话', exact: true }),

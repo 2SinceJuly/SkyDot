@@ -304,6 +304,202 @@ describe('tasks route ownership and cleanup contract', () => {
     expect(db.getTaskById('frequency-route-task')?.schedule_type).toBe('cron');
   });
 
+  test('manual creation rejects an expired one-shot before it reaches the scheduler', async () => {
+    asUser(OWNER_ID);
+    const response = await tasksRoutes.request('/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        prompt: '已过期的提醒',
+        chat_jid: GROUP_JID,
+        schedule_type: 'once',
+        schedule_value: new Date(Date.now() - 60_000).toISOString(),
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain('执行时间已过');
+  });
+
+  test('failed AI parsing cannot turn into a recurring task until the owner sets a schedule', async () => {
+    asUser(OWNER_ID);
+    sdkQueryMock.mockResolvedValueOnce(null);
+    const response = await tasksRoutes.request('/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        description: '帮我安排提醒',
+        chat_jid: GROUP_JID,
+      }),
+    });
+    expect(response.status).toBe(200);
+    const { taskId } = await response.json();
+    try {
+      await vi.waitFor(() =>
+        expect(db.getTaskById(taskId)?.status).toBe('paused'),
+      );
+      const resume = await patchTask(taskId, { status: 'active' });
+      expect(resume.status).toBe(400);
+      expect(resume.body.error).toContain('执行时间');
+      const override = await patchTask(taskId, {
+        status: 'active',
+        next_run: new Date(Date.now() + 60000).toISOString(),
+      });
+      expect(override.status).toBe(400);
+      expect(db.getTaskById(taskId)).toMatchObject({
+        status: 'paused',
+        schedule_value: '',
+        prompt: '帮我安排提醒',
+        next_run: null,
+      });
+      const list = await tasksRoutes.request('/');
+      const item = (await list.json()).tasks.find(
+        (task: any) => task.id === taskId,
+      );
+      expect(item.permissions).toMatchObject({
+        can_edit: true,
+        can_pause: false,
+        can_run: true,
+      });
+      const edit = await patchTask(taskId, { schedule_value: '30 9 * * *' });
+      expect(edit.status).toBe(200);
+      expect(edit.body.task.status).toBe('paused');
+      expect((await patchTask(taskId, { status: 'active' })).status).toBe(200);
+      expect(db.getTaskById(taskId)).toMatchObject({
+        status: 'active',
+        schedule_value: '30 9 * * *',
+        next_run: expect.any(String),
+      });
+    } finally {
+      db.deleteTask(taskId);
+    }
+  });
+
+  test.each([
+    ['once', '2020-01-01T00:00:00Z'],
+    ['once', '2060-05-01T00:00:00'],
+    ['once', '2060-05-01'],
+    ['interval', '31622400000'],
+    ['interval', 3600000],
+    ['cron', '   '],
+    [undefined, '0 9 * * *'],
+    ['cron', '* * * * * *'],
+  ])(
+    'invalid AI schedule %s %s keeps the original request editable',
+    async (schedule_type, schedule_value) => {
+      asUser(OWNER_ID);
+      sdkQueryMock.mockResolvedValueOnce(
+        JSON.stringify({
+          prompt: 'incorrect interpretation',
+          schedule_type,
+          schedule_value,
+        }),
+      );
+      const response = await tasksRoutes.request('/ai', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          description: '每天生成摘要',
+          chat_jid: GROUP_JID,
+        }),
+      });
+      expect(response.status).toBe(200);
+      const { taskId } = await response.json();
+      try {
+        await vi.waitFor(() =>
+          expect(db.getTaskById(taskId)?.status).not.toBe('parsing'),
+        );
+        expect(db.getTaskById(taskId)).toMatchObject({
+          status: 'paused',
+          next_run: null,
+          prompt: '每天生成摘要',
+          schedule_value: '',
+        });
+      } finally {
+        db.deleteTask(taskId);
+      }
+    },
+  );
+
+  test.each(['Z', '+08:00'])(
+    'valid AI schedules with timezone %s activate on the selected workspace',
+    async (zone) => {
+      asUser(OWNER_ID);
+      const nextRun = new Date(Date.now() + 3_600_000);
+      const future = new Date(
+        nextRun.getTime() + (zone === 'Z' ? 0 : 8 * 3_600_000),
+      )
+        .toISOString()
+        .replace('Z', zone);
+      sdkQueryMock.mockResolvedValueOnce(
+        JSON.stringify({
+          prompt: '整理日程',
+          schedule_type: 'once',
+          schedule_value: future,
+        }),
+      );
+      const response = await tasksRoutes.request('/ai', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          description: '一小时后整理日程',
+          chat_jid: GROUP_JID,
+          context_mode: 'group',
+        }),
+      });
+      expect(response.status).toBe(200);
+      const { taskId } = await response.json();
+      try {
+        await vi.waitFor(() =>
+          expect(db.getTaskById(taskId)).toMatchObject({
+            status: 'active',
+            prompt: '整理日程',
+            schedule_value: future,
+            next_run: nextRun.toISOString(),
+            group_folder: GROUP_FOLDER,
+            chat_jid: GROUP_JID,
+            context_mode: 'group',
+          }),
+        );
+      } finally {
+        db.deleteTask(taskId);
+      }
+    },
+  );
+
+  test('task list uses one workspace snapshot and preserves owner visibility', async () => {
+    asUser(OWNER_ID, 'admin');
+    const foreignJid = 'web:foreign-group';
+    db.setRegisteredGroup(foreignJid, {
+      name: 'Other workspace',
+      folder: 'foreign-group',
+      added_at: new Date().toISOString(),
+      executionMode: 'container',
+      created_by: 'bob',
+      is_home: false,
+    });
+    createTask('listed-one', OWNER_ID);
+    createTask('listed-two', OWNER_ID);
+    createTask('foreign-task', 'bob', {
+      chat_jid: foreignJid,
+      group_folder: 'foreign-group',
+    });
+    const groupsRead = vi.spyOn(db, 'getAllRegisteredGroups');
+    try {
+      const list = await tasksRoutes.request('/?include_deleted=1');
+      expect(list.status).toBe(200);
+      const body = await list.json();
+      const ids = body.tasks.map((task: any) => task.id);
+      expect(ids).toEqual(expect.arrayContaining(['listed-one', 'listed-two']));
+      expect(ids).not.toContain('foreign-task');
+      expect(body.groupNames).not.toHaveProperty(foreignJid);
+      expect(groupsRead).toHaveBeenCalledTimes(1);
+    } finally {
+      groupsRead.mockRestore();
+      for (const id of ['listed-one', 'listed-two', 'foreign-task'])
+        db.deleteTask(id);
+    }
+  });
+
   test('AI parse rejects a sub-minute cron and respects a concurrent pause', async () => {
     asUser(OWNER_ID);
     sdkQueryMock.mockResolvedValueOnce(
@@ -358,6 +554,8 @@ describe('tasks route ownership and cleanup contract', () => {
       prompt: '每天执行',
       revision: editedRevision,
       status: 'paused',
+      schedule_value: '',
+      next_run: null,
     });
   });
 
@@ -862,6 +1060,28 @@ describe('tasks route ownership and cleanup contract', () => {
     expect(db.getTaskById('past-once-restore-task')).toMatchObject({
       status: 'paused',
       next_run: null,
+    });
+  });
+
+  test('rescheduling a completed one-shot leaves it paused until explicitly enabled', async () => {
+    asUser(OWNER_ID);
+    const id = 'paused-once-cancel-task';
+    const future = new Date(Date.now() + 3_600_000).toISOString();
+    createTask(id, OWNER_ID, {
+      schedule_type: 'once',
+      schedule_value: '2020-01-01T00:00:00Z',
+      next_run: null,
+      status: 'completed',
+    });
+    expect((await patchTask(id, { schedule_value: future })).status).toBe(200);
+    expect(db.getTaskById(id)).toMatchObject({
+      status: 'paused',
+      schedule_value: future,
+    });
+    expect((await patchTask(id, { status: 'active' })).status).toBe(200);
+    expect(db.getTaskById(id)).toMatchObject({
+      status: 'active',
+      next_run: future,
     });
   });
 

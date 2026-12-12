@@ -44,5 +44,15 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    rollupOptions: {
+      output: {
+        // Keep shared layout dependencies together so chat does not queue dozens
+        // of small requests ahead of the authenticated workspace on HTTP/1.1.
+        manualChunks: {
+          shell: ['./index.html'],
+          workspace: ['./src/components/layout/AppLayout.tsx'],
+        },
+      },
+    },
   },
 });

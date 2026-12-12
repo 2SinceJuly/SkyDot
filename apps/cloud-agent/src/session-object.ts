@@ -2061,7 +2061,20 @@ export class CloudSession extends DurableObject<Env> {
               /* Detached. */
             }
           };
+          // A quiet conversation produces no callbacks to observe expiry.
+          // Bound the watch itself, without interrupting the underlying run.
+          const remaining = expiresAt - Date.now();
+          if (request.signal.aborted || remaining <= 0) {
+            close();
+            return;
+          }
+          const expiry = setTimeout(close, remaining);
           request.signal.addEventListener('abort', close, { once: true });
+          void stream.closed.finally(() => {
+            clearTimeout(expiry);
+            request.signal.removeEventListener('abort', close);
+            close();
+          });
           const emit = (events: unknown) => {
             if (closed) return;
             if ((controller.desiredSize ?? 0) <= 0) {
@@ -2079,23 +2092,24 @@ export class CloudSession extends DurableObject<Env> {
               ),
             );
           };
-          emit([stream.snapshot]);
-          stream.start(async (events) => {
-            try {
-              await this.authorizeRead();
-              if (request.signal.aborted || Date.now() >= expiresAt) {
+          try {
+            emit([stream.snapshot]);
+            stream.start(async (events) => {
+              try {
+                await this.authorizeRead();
+                if (request.signal.aborted || Date.now() >= expiresAt) {
+                  close();
+                  return;
+                }
+                emit(events);
+              } catch {
                 close();
-                return;
               }
-              emit(events);
-            } catch {
-              close();
-            }
-          });
-          void stream.closed.finally(() => {
-            request.signal.removeEventListener('abort', close);
+            });
+          } catch (error) {
             close();
-          });
+            throw error;
+          }
         },
         cancel: async () => {
           closed = true;

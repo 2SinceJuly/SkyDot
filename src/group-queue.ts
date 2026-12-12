@@ -161,6 +161,8 @@ interface GroupState {
   runnerGeneration: number;
   /** Runtime actually assigned when this runner was launched. */
   runnerRuntime: RunnerRuntime | null;
+  /** Capacity debited at admission, before process registration can update runnerRuntime. */
+  reservedSlot: RunnerRuntime | null;
   /** True when the active runner is executing a scheduled task (not user messages). */
   activeRunnerIsTask: boolean;
   /** Exact task currently owning this state. Mutation stops park this task so
@@ -311,6 +313,7 @@ export class GroupQueue {
         active: false,
         runnerGeneration: 0,
         runnerRuntime: null,
+        reservedSlot: null,
         activeRunnerIsTask: false,
         activeTask: null,
         lastActivityAt: null,
@@ -913,6 +916,24 @@ export class GroupQueue {
     return null;
   }
 
+  private reserveRunnerSlot(groupJid: string, state: GroupState): void {
+    const runtime = this.isHostMode(groupJid) ? 'host' : 'container';
+    state.reservedSlot = runtime;
+    state.runnerRuntime = runtime;
+    this.activeCount++;
+    if (runtime === 'host') this.activeHostProcessCount++;
+    else this.activeContainerCount++;
+  }
+
+  private releaseRunnerSlot(state: GroupState): void {
+    state.runnerRuntime = null;
+    if (!state.reservedSlot) return;
+    this.activeCount--;
+    if (state.reservedSlot === 'host') this.activeHostProcessCount--;
+    else this.activeContainerCount--;
+    state.reservedSlot = null;
+  }
+
   private hasCapacityFor(groupJid: string): boolean {
     // Host mode mirrors the Claude Agent SDK's natural process model: the
     // serialization key is the only admission boundary. Different sessions
@@ -1356,7 +1377,6 @@ export class GroupQueue {
       return false;
     const groupJid = candidate.jid;
     const queryId = candidate.queryId;
-    const isHostMode = this.isHostMode(groupJid);
     state.abandonedRunnerGenerations.add(candidate.runnerGeneration);
     state.terminalFailureReason = null;
     state.active = false;
@@ -1376,16 +1396,7 @@ export class GroupQueue {
     state.groupFolder = null;
     state.agentId = null;
     state.taskRunId = null;
-    state.runnerRuntime = null;
-    this.activeCount = Math.max(0, this.activeCount - 1);
-    if (isHostMode) {
-      this.activeHostProcessCount = Math.max(
-        0,
-        this.activeHostProcessCount - 1,
-      );
-    } else {
-      this.activeContainerCount = Math.max(0, this.activeContainerCount - 1);
-    }
+    this.releaseRunnerSlot(state);
     this.announceQueryFinish(groupJid, queryId, 'failed', candidate.message);
     try {
       this.onRunnerStateChangeFn?.(groupJid, 'idle');
@@ -1397,6 +1408,7 @@ export class GroupQueue {
     } catch (err) {
       logger.error({ groupJid, err }, 'onContainerExit callback failed');
     }
+    this.drainAfterExit(groupJid, true);
     this.resolveRunnerTeardownWaiters(state);
     return true;
   }
@@ -2352,6 +2364,23 @@ export class GroupQueue {
     if (!preserveQueuedWork) {
       this.waitingGroups.delete(groupJid);
       this.waitingGroups.delete(targetJid);
+      // A Web and IM alias can share this runner. Discard only message
+      // checks queued before the stop, or the next unrelated exit can
+      // restart it. Keep separate task lanes and mutation work intact.
+      const key = this.getSerializationKey(targetJid);
+      for (const [jid, sibling] of this.groups) {
+        if (
+          jid === groupJid ||
+          jid === targetJid ||
+          (!sibling.pendingMessages && !sibling.retryTimer) ||
+          this.getSerializationKey(jid) !== key ||
+          this.isMutationPaused(jid)
+        )
+          continue;
+        sibling.pendingMessages = false;
+        if (!sibling.retryTask) this.clearRetryTimer(sibling);
+        if (!sibling.pendingTasks.length) this.waitingGroups.delete(jid);
+      }
       this.abandonUnacknowledgedIpcDeliveries(targetJid, state);
     }
 
@@ -2559,11 +2588,10 @@ export class GroupQueue {
     state.stopRequestedAt = null;
     state.unhealthyStopAttempts = 0;
     state.terminalFailureReason = null;
-    const isHostMode = this.isHostMode(groupJid);
+    this.reserveRunnerSlot(groupJid, state);
     state.active = true;
     state.runnerGeneration = (state.runnerGeneration ?? 0) + 1;
     const runnerGeneration = state.runnerGeneration;
-    state.runnerRuntime = isHostMode ? 'host' : 'container';
     state.activeRunnerIsTask = false;
     state.lastActivityAt = Date.now();
     state.queryInFlight = true;
@@ -2574,12 +2602,6 @@ export class GroupQueue {
     state.pendingMessages = false;
     state.messageRetrySnapshot = null;
     this.waitingGroups.delete(groupJid);
-    this.activeCount++;
-    if (isHostMode) {
-      this.activeHostProcessCount++;
-    } else {
-      this.activeContainerCount++;
-    }
 
     logger.debug(
       {
@@ -2601,6 +2623,8 @@ export class GroupQueue {
     try {
       if (this.processMessagesFn) {
         const success = await this.processMessagesFn(groupJid);
+        // A replacement may already own the lane and its retry timer.
+        if (state.abandonedRunnerGenerations?.has(runnerGeneration)) return;
         if (success) {
           state.retryCount = 0;
           state.messageRetrySnapshot = null;
@@ -2621,6 +2645,7 @@ export class GroupQueue {
         }
       }
     } catch (err) {
+      if (state.abandonedRunnerGenerations?.has(runnerGeneration)) return;
       logger.error({ groupJid, err }, 'Error processing messages for group');
       if (this.canScheduleRetry(state)) {
         await this.scheduleRetry(groupJid, state);
@@ -2716,13 +2741,7 @@ export class GroupQueue {
       state.groupFolder = null;
       state.agentId = null;
       state.taskRunId = null;
-      state.runnerRuntime = null;
-      this.activeCount--;
-      if (isHostMode) {
-        this.activeHostProcessCount--;
-      } else {
-        this.activeContainerCount--;
-      }
+      this.releaseRunnerSlot(state);
       try {
         this.onRunnerStateChangeFn?.(groupJid, 'idle');
       } catch (err) {
@@ -2733,24 +2752,13 @@ export class GroupQueue {
       } catch (err) {
         logger.error({ groupJid, err }, 'onContainerExit callback failed');
       }
-      // Skip auto-drain when a stop was just requested — drainGroup would
-      // start a fresh runForGroup if any pending* slipped through.
       if (state.restarting) {
         logger.debug(
           { groupJid, folder: exitFolder },
           'Restart in progress; deferring replacement launch to restartGroup',
         );
-      } else if (!isStopRequested || preserveMutationWork) {
-        try {
-          this.drainGroup(groupJid);
-        } catch (err) {
-          logger.error({ groupJid, err }, 'drainGroup failed');
-        }
       } else {
-        logger.info(
-          { groupJid, folder: exitFolder },
-          'Stop requested recently, skipping drainGroup',
-        );
+        this.drainAfterExit(groupJid, isStopRequested && !preserveMutationWork);
       }
       this.resolveRunnerTeardownWaiters(state);
     }
@@ -2778,15 +2786,14 @@ export class GroupQueue {
     // A newly-arrived conversation turn supersedes an older pending retry for
     // the same virtual lane. Preserve retryCount until this run succeeds.
     this.cancelRetryTimer(state);
-    const isHostMode = this.isHostMode(groupJid);
     state.stopRequested = false;
     state.stopRequestedAt = null;
     state.unhealthyStopAttempts = 0;
     state.terminalFailureReason = null;
+    this.reserveRunnerSlot(groupJid, state);
     state.active = true;
     state.runnerGeneration = (state.runnerGeneration ?? 0) + 1;
     const runnerGeneration = state.runnerGeneration;
-    state.runnerRuntime = isHostMode ? 'host' : 'container';
     state.activeRunnerIsTask = true;
     state.activeTask = task;
     state.lastActivityAt = Date.now();
@@ -2796,12 +2803,6 @@ export class GroupQueue {
     state.queryStartedAt = state.queryInFlight ? Date.now() : null;
     state.announcedQueryId = null;
     this.waitingGroups.delete(groupJid);
-    this.activeCount++;
-    if (isHostMode) {
-      this.activeHostProcessCount++;
-    } else {
-      this.activeContainerCount++;
-    }
 
     logger.debug(
       {
@@ -2822,6 +2823,7 @@ export class GroupQueue {
 
     try {
       const success = await task.fn();
+      if (state.abandonedRunnerGenerations?.has(runnerGeneration)) return;
       if (success === false) {
         if (this.canScheduleRetry(state)) {
           await this.scheduleRetry(groupJid, state, task);
@@ -2894,13 +2896,7 @@ export class GroupQueue {
       state.groupFolder = null;
       state.agentId = null;
       state.taskRunId = null;
-      state.runnerRuntime = null;
-      this.activeCount--;
-      if (isHostMode) {
-        this.activeHostProcessCount--;
-      } else {
-        this.activeContainerCount--;
-      }
+      this.releaseRunnerSlot(state);
       try {
         this.onRunnerStateChangeFn?.(groupJid, 'idle');
       } catch (err) {
@@ -2911,13 +2907,7 @@ export class GroupQueue {
       } catch (err) {
         logger.error({ groupJid, err }, 'onContainerExit callback failed');
       }
-      if (!state.stopRequested) {
-        try {
-          this.drainGroup(groupJid);
-        } catch (err) {
-          logger.error({ groupJid, err }, 'drainGroup failed');
-        }
-      }
+      this.drainAfterExit(groupJid, state.stopRequested);
       this.resolveRunnerTeardownWaiters(state);
     }
   }
@@ -2971,15 +2961,13 @@ export class GroupQueue {
       );
       state.retryCount = 0;
       state.retryTask = null;
+      const snapshot = retryTask ? null : state.messageRetrySnapshot;
+      state.messageRetrySnapshot = null;
       try {
-        await this.onMaxRetriesExceededFn?.(
-          groupJid,
-          retryTask ? null : state.messageRetrySnapshot,
-        );
+        await this.onMaxRetriesExceededFn?.(groupJid, snapshot);
       } catch (err) {
         logger.error({ groupJid, err }, 'onMaxRetriesExceeded callback failed');
       }
-      state.messageRetrySnapshot = null;
       return;
     }
 
@@ -3020,9 +3008,25 @@ export class GroupQueue {
     }, delayMs);
   }
 
-  private drainGroup(groupJid: string): void {
+  /** Stopping or pausing one session must not strand other sessions that
+   * were waiting for its slot. A stop still suppresses its own auto-replay,
+   * including sibling JIDs sharing the same serialization key. */
+  private drainAfterExit(groupJid: string, stopped: boolean): void {
     if (this.shuttingDown) return;
+    try {
+      if (!stopped) this.drainGroup(groupJid);
+      this.drainWaiting(
+        stopped ? this.getSerializationKey(groupJid) : undefined,
+      );
+    } catch (err) {
+      logger.error(
+        { groupJid, err },
+        'Failed to drain queue after runner exit',
+      );
+    }
+  }
 
+  private drainGroup(groupJid: string): void {
     const state = this.getGroup(groupJid);
     if (this.isMutationPaused(groupJid)) {
       if (state.pendingMessages || state.pendingTasks.length > 0) {
@@ -3090,12 +3094,8 @@ export class GroupQueue {
       ) {
         this.groups.delete(groupJid);
         this.contextOverflowGroups.delete(groupJid);
-        // fall through to drainWaiting so other waiting groups still get a slot
       }
     }
-
-    // Nothing pending for this group; check if other groups are waiting for a slot
-    this.drainWaiting();
   }
 
   /** Virtual JIDs are one-shot per run (`{jid}#task:{id}` / `{jid}#agent:{id}`). */
@@ -3103,13 +3103,14 @@ export class GroupQueue {
     return jid.includes('#task:') || jid.includes('#agent:');
   }
 
-  private drainWaiting(): void {
+  private drainWaiting(stoppedKey?: string): void {
     // Drain waiting groups one at a time, re-checking capacity after each launch.
     // runTask/runForGroup increment counters synchronously, so capacity checks
     // stay accurate even though the async work is not awaited.
     const candidates = [...this.waitingGroups];
 
     for (const jid of candidates) {
+      if (stoppedKey && this.getSerializationKey(jid) === stoppedKey) continue;
       if (this.isMutationPaused(jid)) continue;
       const activeRunner = this.findActiveRunnerFor(jid);
       // Any active runner sharing this serialization key — including jid's OWN

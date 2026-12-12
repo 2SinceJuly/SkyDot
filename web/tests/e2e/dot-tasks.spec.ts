@@ -48,6 +48,13 @@ test('each Dot manages its own scheduled tasks from its details', async ({
     const taskName = '每日热点简报';
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(chat);
+    const composer = page.getByPlaceholder('输入消息...');
+    await composer.fill('我有一份会议记录。');
+    await page.getByText('试试这些话题', { exact: true }).click();
+    await page.getByRole('button', { name: /整理笔记/ }).click();
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue(/^我有一份会议记录。\n\n帮我整理/);
+    expect(fixture.requests).toHaveLength(0);
     await dotName.click();
     const details = page.getByRole('complementary', {
       name: '热点助手',
@@ -77,6 +84,46 @@ test('each Dot manages its own scheduled tasks from its details', async ({
 
     await tasks.getByRole('button', { name: '展开任务详情' }).click();
     await expect(tasks.getByText('执行日志', { exact: true })).toBeVisible();
+    await tasks.getByRole('button', { name: '编辑', exact: true }).click();
+    const cron = tasks.getByRole('textbox', { name: 'Cron 表达式' });
+    await expect(cron).toHaveValue('30 17 * * *');
+    // The editor sits in a narrow side panel even on a wide monitor.
+    const cronBounds = (await cron.boundingBox())!;
+    expect(cronBounds.width).toBeGreaterThanOrEqual(200);
+    expect(cronBounds.height).toBeGreaterThanOrEqual(44);
+    await cron.fill('15 18 * * *');
+    await tasks.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(tasks).toContainText('每天 18:15');
+    const updated = await fixture.json<{
+      tasks: ScheduledTask[];
+      timezone: string;
+    }>(await fixture.call('/api/tasks'));
+    expect(updated.timezone).toBeTruthy();
+    expect(
+      updated.tasks.find((task) => task.prompt === taskName),
+    ).toMatchObject({
+      chat_jid: dot.jid,
+      schedule_value: '15 18 * * *',
+      next_run: expect.any(String),
+    });
+    // A second editor saves first. Preserve our draft without overwriting it.
+    const current = updated.tasks.find((task) => task.prompt === taskName)!;
+    await tasks.getByRole('button', { name: '编辑', exact: true }).click();
+    await cron.fill('45 19 * * *');
+    await fixture.json(
+      await fixture.call('/api/tasks/' + current.id, 'PATCH', {
+        expected_revision: current.revision,
+        schedule_value: '30 18 * * *',
+      }),
+    );
+    await tasks.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(tasks.getByText(/任务已在别处更新/)).toBeVisible();
+    await expect(cron).toHaveValue('45 19 * * *');
+    await expect(
+      tasks.getByRole('button', { name: '保存', exact: true }),
+    ).toBeDisabled();
+    await tasks.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(tasks).toContainText('每天 18:30');
     await details.getByRole('button', { name: '关闭上下文' }).click();
     await expect(dotName).toBeFocused();
 
@@ -107,6 +154,7 @@ test('each Dot manages its own scheduled tasks from its details', async ({
     await sheet.getByRole('tab', { name: '定时任务', exact: true }).click();
     const mobileTasks = sheet.getByRole('tabpanel');
     await expect(mobileTasks).toContainText(taskName);
+    await expect(mobileTasks).toContainText('每天 18:30');
     await expect(page.locator('html')).toHaveClass(/\bdark\b/);
     await page.screenshot({
       path: testInfo.outputPath('dot-tasks-phone-dark.png'),

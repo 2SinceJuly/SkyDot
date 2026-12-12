@@ -3,6 +3,8 @@ import {
   useRef,
   useEffect,
   useLayoutEffect,
+  useImperativeHandle,
+  type Ref,
   useCallback,
 } from 'react';
 import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
@@ -28,6 +30,7 @@ import {
   Check,
   Trash2,
 } from 'lucide-react';
+import { useAuthStore } from '../../stores/auth';
 import { useFileStore } from '../../stores/files';
 import {
   useChatStore,
@@ -59,7 +62,12 @@ interface PendingImage {
 /** 单张图片大小上限 5MB */
 const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
 
+export interface MessageInputHandle {
+  appendPrompt: (prompt: string) => void;
+}
+
 interface MessageInputProps {
+  ref?: Ref<MessageInputHandle>;
   /**
    * 发送回调。返回 boolean 表示发送是否成功：
    * - true：MessageInput 清空输入框和附件
@@ -71,6 +79,7 @@ interface MessageInputProps {
     followUpBehavior?: FollowUpMode,
   ) => Promise<boolean> | boolean;
   groupJid?: string;
+  agentId?: string;
   disabled?: boolean;
   contextLabel?: string;
   onResetSession?: () => void;
@@ -86,7 +95,27 @@ interface MessageInputProps {
   ) => Promise<boolean> | boolean;
 }
 
-export function MessageInput({
+export function MessageInput(props: MessageInputProps) {
+  // Local attachments, follow-up edits and async callbacks belong to one
+  // conversation. File uploads still use the parent workspace JID.
+  const { groupJid, agentId } = props;
+  const owner = useAuthStore((s) => s.user?.id);
+  const draftKey = agentId ? `${groupJid}#agent:${agentId}` : groupJid;
+  return (
+    <SessionInput
+      key={JSON.stringify([owner, draftKey])}
+      {...props}
+      owner={owner}
+      draftKey={draftKey}
+    />
+  );
+}
+
+function SessionInput({
+  owner,
+  draftKey,
+  agentId,
+  ref,
   onSend,
   groupJid,
   disabled = false,
@@ -97,8 +126,12 @@ export function MessageInput({
   isRunning = false,
   queuedFollowUps = [],
   onFollowUpAction,
-}: MessageInputProps) {
-  const [content, setContent] = useState('');
+}: MessageInputProps & { owner?: string; draftKey?: string }) {
+  const savedDraft = useChatStore((s) =>
+    draftKey && s.draftOwner === owner ? s.drafts[draftKey] : undefined,
+  );
+  const [editing, setEditing] = useState<string | null>(null);
+  const content = editing ?? savedDraft ?? '';
   const [showActions, setShowActions] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
@@ -125,17 +158,14 @@ export function MessageInput({
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
-  const prevGroupJidRef = useRef<string | undefined>(groupJid);
-  const groupJidRef = useRef(groupJid);
-  groupJidRef.current = groupJid;
+  const pendingDraft = useRef<string | null>(null);
+  const previews = useRef(new Set<string>());
 
   // 窄 selector：这是 1200+ 行常驻组件，无 selector 的整 store 订阅会让它在
   // 流式输出的每一帧（rAF 级 set()）都重渲染一次。actions 引用稳定。
   const uploadFiles = useFileStore((s) => s.uploadFiles);
   const uploading = useFileStore((s) => s.uploading);
   const uploadProgress = useFileStore((s) => s.uploadProgress);
-  const drafts = useChatStore((s) => s.drafts);
-  const saveDraft = useChatStore((s) => s.saveDraft);
   const clearDraft = useChatStore((s) => s.clearDraft);
   const { mode: displayMode } = useDisplayMode();
   const isCompact = displayMode === 'compact';
@@ -168,60 +198,72 @@ export function MessageInput({
     };
   }, []);
 
-  // Restore draft when groupJid changes (including initial mount)
-  useEffect(() => {
-    // Save current draft before switching
-    if (prevGroupJidRef.current && prevGroupJidRef.current !== groupJid) {
-      const currentText = content.trim();
-      if (currentText) {
-        saveDraft(prevGroupJidRef.current, currentText);
-      } else {
-        clearDraft(prevGroupJidRef.current);
-      }
-    }
-    prevGroupJidRef.current = groupJid;
+  // Flush before switching even when the debounce has not fired. Never
+  // recreate a conversation draft after a deletion removed it from the store.
+  const flushDraft = useCallback(() => {
+    clearTimeout(draftTimerRef.current);
+    const text = pendingDraft.current;
+    pendingDraft.current = null;
+    if (!draftKey || !groupJid || text === null) return;
+    if (useAuthStore.getState().user?.id !== owner) return;
+    const state = useChatStore.getState();
+    if (!state.groups[groupJid]) return;
+    if (
+      agentId &&
+      !state.agents[groupJid]?.some((agent) => agent.id === agentId)
+    )
+      return;
+    state.saveDraft(draftKey, text);
+  }, [agentId, draftKey, groupJid, owner]);
 
-    // Load draft for new group
-    const draft = groupJid ? drafts[groupJid] || '' : '';
-    setContent(draft);
-    // Drop pending attachments staged for the previous group — they must not
-    // leak into the newly-selected conversation (会话隔离). Release image
-    // preview object URLs to avoid a memory leak.
-    setPendingImages((prev) => {
-      prev.forEach((img) => URL.revokeObjectURL(img.preview));
-      return [];
-    });
-    setPendingFiles([]);
-    // Clear any pending debounce timer
-    if (draftTimerRef.current) {
-      clearTimeout(draftTimerRef.current);
-      draftTimerRef.current = undefined;
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupJid]);
-
-  // Cleanup debounce timer on unmount, save current draft
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const urls = previews.current;
     return () => {
-      if (draftTimerRef.current) {
-        clearTimeout(draftTimerRef.current);
-      }
+      flushDraft();
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
     };
+  }, [flushDraft]);
+
+  const createPreview = useCallback((file: File) => {
+    // A FileReader may finish after this input was unmounted.
+    if (!textareaRef.current) return '';
+    const url = URL.createObjectURL(file);
+    previews.current.add(url);
+    return url;
   }, []);
 
-  // Debounced draft save
+  const releasePreview = (image: PendingImage) => {
+    if (previews.current.delete(image.preview))
+      URL.revokeObjectURL(image.preview);
+  };
+
   const debouncedSaveDraft = useCallback(
     (text: string) => {
-      if (draftTimerRef.current) {
-        clearTimeout(draftTimerRef.current);
-      }
+      setEditing(text);
+      if (!draftKey) return;
+      pendingDraft.current = text;
+      clearTimeout(draftTimerRef.current);
       draftTimerRef.current = setTimeout(() => {
-        if (groupJid) {
-          saveDraft(groupJid, text.trim());
-        }
+        flushDraft();
+        setEditing(null);
       }, 300);
     },
-    [groupJid, saveDraft],
+    [draftKey, flushDraft],
+  );
+
+  // Suggestions are drafts. Keep existing text and attachments until the user sends.
+  useImperativeHandle(
+    ref,
+    () => ({
+      appendPrompt(prompt) {
+        if (disabled || sending) return;
+        const next = content ? `${content}\n\n${prompt}` : prompt;
+        debouncedSaveDraft(next);
+        textareaRef.current?.focus();
+      },
+    }),
+    [content, debouncedSaveDraft, disabled, sending],
   );
 
   // Auto-resize textarea (1-6 lines)
@@ -279,6 +321,8 @@ export function MessageInput({
     if (!trimmed && !hasPending && !hasImages) return;
     if (disabled || sending) return;
 
+    flushDraft();
+    if (draftKey) setEditing(null);
     setSending(true);
     setSendError(null);
 
@@ -306,21 +350,22 @@ export function MessageInput({
     }
 
     if (ok) {
-      successTap();
-      setContent('');
-      if (groupJid) clearDraft(groupJid);
-      if (draftTimerRef.current) {
-        clearTimeout(draftTimerRef.current);
-        draftTimerRef.current = undefined;
+      if (textareaRef.current) successTap();
+      // A late receipt can clear only the exact text that was submitted.
+      if (draftKey) {
+        const state = useChatStore.getState();
+        if (state.draftOwner === owner && state.drafts[draftKey] === content)
+          clearDraft(draftKey);
+      } else {
+        setEditing('');
       }
       if (hasPending) setPendingFiles([]);
       if (hasImages) {
-        pendingImages.forEach((img) => URL.revokeObjectURL(img.preview));
+        pendingImages.forEach(releasePreview);
         setPendingImages([]);
       }
     } else {
-      // 失败：保留输入、保留附件；同步保存草稿，刷新/崩溃也能恢复。
-      if (groupJid && trimmed) saveDraft(groupJid, trimmed);
+      if (!textareaRef.current) return;
       setSendError('发送失败，输入已保留，请重试');
       setTimeout(() => setSendError(null), 4000);
     }
@@ -385,7 +430,6 @@ export function MessageInput({
     const nextContent = content.trim()
       ? `${content.trimEnd()}\n\n${recovered}`
       : recovered;
-    setContent(nextContent);
     debouncedSaveDraft(nextContent);
     setSendError('这条消息已开始处理，未保存的修改已移到输入框');
     const timer = window.setTimeout(() => setSendError(null), 5000);
@@ -441,7 +485,7 @@ export function MessageInput({
               name: file.name,
               data: base64,
               mimeType: file.type,
-              preview: URL.createObjectURL(file),
+              preview: createPreview(file),
             });
           } catch {
             // Skip failed images
@@ -480,7 +524,7 @@ export function MessageInput({
               name: file.name,
               data: base64,
               mimeType: file.type,
-              preview: URL.createObjectURL(file),
+              preview: createPreview(file),
             });
           } catch {
             // Skip failed images
@@ -538,7 +582,7 @@ export function MessageInput({
               name: file.name || `pasted-${Date.now()}.png`,
               data: base64,
               mimeType: file.type,
-              preview: URL.createObjectURL(file),
+              preview: createPreview(file),
             });
           } catch {
             // Skip failed images
@@ -679,7 +723,7 @@ export function MessageInput({
       // to match the button-based folder upload behavior.
       if (hasDirectory) {
         const ok = await uploadFiles(targetGroupJid, allFiles);
-        if (ok && targetGroupJid === groupJidRef.current) {
+        if (ok && textareaRef.current) {
           const newPending = allFiles.map((f) => ({
             label:
               (f as unknown as { webkitRelativePath?: string })
@@ -711,31 +755,25 @@ export function MessageInput({
               name: file.name,
               data: base64,
               mimeType: file.type,
-              preview: URL.createObjectURL(file),
+              preview: createPreview(file),
             });
           } catch (err) {
             console.warn('跳过图片:', err instanceof Error ? err.message : err);
           }
         }
-        // Verify groupJid hasn't changed during async processing (use ref for live value)
-        if (targetGroupJid === groupJidRef.current) {
-          setPendingImages((prev) => [...prev, ...newImages]);
-        } else {
-          // Conversation switched — revoke preview URLs to avoid memory leak
-          newImages.forEach((img) => URL.revokeObjectURL(img.preview));
-        }
+        setPendingImages((prev) => [...prev, ...newImages]);
       }
 
       // Upload non-image files to workspace (same as handleFileSelect)
       if (regularFiles.length > 0) {
         const ok = await uploadFiles(targetGroupJid, regularFiles);
-        if (ok && targetGroupJid === groupJidRef.current) {
+        if (ok && textareaRef.current) {
           const newPending = regularFiles.map((f) => ({ label: f.name }));
           setPendingFiles((prev) => [...prev, ...newPending]);
         }
       }
     },
-    [groupJid, disabled, sending, uploading, uploadFiles],
+    [groupJid, disabled, sending, uploading, uploadFiles, createPreview],
   );
 
   const handleFolderSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -762,7 +800,7 @@ export function MessageInput({
   const removePendingImage = (index: number) => {
     setPendingImages((prev) => {
       const img = prev[index];
-      if (img) URL.revokeObjectURL(img.preview);
+      if (img) releasePreview(img);
       return prev.filter((_, i) => i !== index);
     });
   };
@@ -772,7 +810,7 @@ export function MessageInput({
   };
 
   const clearPendingImages = () => {
-    pendingImages.forEach((img) => URL.revokeObjectURL(img.preview));
+    pendingImages.forEach(releasePreview);
     setPendingImages([]);
   };
 
@@ -1109,7 +1147,6 @@ export function MessageInput({
               ref={textareaRef}
               value={content}
               onChange={(e) => {
-                setContent(e.target.value);
                 debouncedSaveDraft(e.target.value);
               }}
               onKeyDown={handleKeyDown}

@@ -9,7 +9,7 @@ import {
   useState,
 } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Plus, ArrowRight } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { BotDetail, botStateLabels } from '../features/team/BotDetail';
 import { BotIdentityAvatar } from '../components/common/BotIdentityAvatar';
 import {
@@ -272,7 +272,7 @@ export function BotsPage() {
             profilesError ||
             (loading || opening
               ? '正在打开你的对话…'
-              : '没有可用对话。请在团队中核对 Bot 与授权。')}
+              : '没有可用对话。请在团队中核对 Dot 与授权。')}
         </p>
         {(entryError || profilesError) && (
           <button
@@ -301,50 +301,49 @@ export function BotsPage() {
   return (
     <main
       ref={home}
-      className={teamView ? 'chief-page product-team-directory' : 'chief-page'}
+      className="chief-page product-team-directory"
       aria-label="我的 Dot"
     >
-      {teamView ? (
-        <header className="team-page-heading">
-          <div>
-            <p className="product-metadata">MY TEAM</p>
-            <h1 className="product-page-title">我的 Dot 与群聊</h1>
-          </div>
-          {quickBot ? (
-            <button
-              type="button"
-              className="product-action-primary"
-              onClick={quickBot.show}
-            >
-              <Plus size={16} />
-              新建 Dot / 群聊
-            </button>
-          ) : (
-            <Link
-              to="/agent-profiles?create=1"
-              className="product-action-secondary"
-            >
-              <Plus size={16} />
-              创建 Bot
-            </Link>
-          )}
-        </header>
-      ) : null}
-
-      {teamView && (
-        <nav aria-label="团队栏目" className="team-switcher">
-          <Link to="/bots?view=team" aria-current="page">
-            Bots
+      <header className="team-page-heading">
+        <div>
+          <p className="product-metadata">MY TEAM</p>
+          <h1 className="product-page-title">我的 Dot</h1>
+        </div>
+        {quickBot ? (
+          <button
+            type="button"
+            className="product-action-primary"
+            onClick={quickBot.show}
+          >
+            <Plus size={16} />
+            新建 Dot / 群聊
+          </button>
+        ) : (
+          <Link
+            to="/agent-profiles?create=1"
+            className="product-action-secondary"
+          >
+            <Plus size={16} />
+            新建 Dot
           </Link>
-          <Link to="/bot-groups">群聊</Link>
-        </nav>
-      )}
+        )}
+      </header>
+
+      <nav aria-label="团队栏目" className="team-switcher">
+        <Link to="/bots?view=team" aria-current="page">
+          Dot
+        </Link>
+        <Link to="/bot-groups">群聊</Link>
+        <Link className="ml-auto" to="/agent-profiles">
+          Dot 配置
+        </Link>
+      </nav>
       {owner && (
         <TeamHome
           key={owner}
           ownerId={owner}
           onActivity={updateActivity}
-          showWork={!teamView}
+          showWork={false}
         />
       )}
       {entryError && (
@@ -353,31 +352,9 @@ export function BotsPage() {
         </p>
       )}
       <section aria-labelledby="bots-heading" className="space-y-2">
-        {!teamView && (
-          <div className="flex items-center justify-between">
-            <h2 id="bots-heading" className="product-section-title">
-              我的 Dot
-            </h2>
-            <Link
-              to="/agent-profiles?create=1"
-              className="inline-flex min-h-11 items-center gap-1 text-xs text-muted-foreground"
-            >
-              <Plus size={14} />
-              创建 Bot
-            </Link>
-            <Link
-              to="/bots?view=team"
-              className="inline-flex min-h-11 items-center text-xs text-muted-foreground"
-            >
-              查看团队 <ArrowRight size={14} />
-            </Link>
-          </div>
-        )}
-        {teamView && (
-          <h2 id="bots-heading" className="sr-only">
-            团队成员
-          </h2>
-        )}
+        <h2 id="bots-heading" className="sr-only">
+          团队成员
+        </h2>
         {profilesError && (
           <p role="alert" className="text-sm text-destructive">
             {profilesError}
@@ -476,12 +453,12 @@ export function BotsPage() {
         </div>
         {!loading && !profilesError && !sorted.length && (
           <div className="product-empty">
-            <p>你的团队还没有 Bot。</p>
+            <p>你的团队还没有 Dot。</p>
             <Link
               to="/agent-profiles?create=1"
               className="product-action-secondary"
             >
-              创建第一个 Bot
+              创建第一个 Dot
             </Link>
           </div>
         )}

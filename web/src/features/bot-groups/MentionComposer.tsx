@@ -29,6 +29,7 @@ export function MentionComposer({
     container = useRef<HTMLDivElement>(null),
     listId = useId();
   const compositionEndedAt = useRef(0);
+  const pendingCaret = useRef<number | null>(null);
   const [caret, setCaret] = useState(0),
     [open, setOpen] = useState(false),
     [active, setActive] = useState(0),
@@ -40,6 +41,15 @@ export function MentionComposer({
         Math.min(144, Math.max(52, input.current.scrollHeight)) + 'px';
     }
   }, [value]);
+  // Commit selection before another keystroke. The @ button may replace
+  // a selected @ with the same text, so value alone is not a signal.
+  useLayoutEffect(() => {
+    const cursor = pendingCaret.current;
+    if (cursor === null || !input.current) return;
+    pendingCaret.current = null;
+    input.current.focus();
+    input.current.setSelectionRange(cursor, cursor);
+  });
   const query = mentionQuery(value, caret),
     options = query
       ? bots.filter(
@@ -75,16 +85,13 @@ export function MentionComposer({
   function select(bot: MentionBot) {
     if (!mentions.includes(bot.id) && mentions.length >= 2) return;
     const next = insertMention(value, caret, bot);
+    pendingCaret.current = next.caret;
     onChange(next.value);
     onMentions([
       ...new Set([...retainMentions(next.value, mentions, bots), bot.id]),
     ]);
     setOpen(false);
     setCaret(next.caret);
-    requestAnimationFrame(() => {
-      input.current?.focus();
-      input.current?.setSelectionRange(next.caret, next.caret);
-    });
   }
   return (
     <div ref={container} className="group-mention-composer">
@@ -126,9 +133,7 @@ export function MentionComposer({
           if (
             composing ||
             event.nativeEvent.isComposing ||
-            event.keyCode === 229 ||
-            (event.key === 'Enter' &&
-              Date.now() - compositionEndedAt.current < 200)
+            event.keyCode === 229
           )
             return;
           if (event.key === 'Escape') {
@@ -138,6 +143,9 @@ export function MentionComposer({
           if (!shown) {
             if (event.key === 'Enter' && !event.shiftKey && desktop) {
               event.preventDefault();
+              // Some IMEs emit a final Enter after compositionend. Guard the
+              // send action only. An open picker consumes Enter locally.
+              if (Date.now() - compositionEndedAt.current < 200) return;
               if (!disabled && value.trim()) onSend();
             }
             return;
@@ -219,16 +227,13 @@ export function MentionComposer({
             const prefix =
               start > 0 && !/\s/.test(value[start - 1]) ? ' @' : '@';
             const next = value.slice(0, start) + prefix + value.slice(end);
+            const cursor = start + prefix.length;
+            pendingCaret.current = cursor;
             onChange(next);
             onMentions(retainMentions(next, mentions, bots));
-            const cursor = start + prefix.length;
             setCaret(cursor);
             setActive(0);
             setOpen(true);
-            requestAnimationFrame(() => {
-              input.current?.focus();
-              input.current?.setSelectionRange(cursor, cursor);
-            });
           }}
         >
           @

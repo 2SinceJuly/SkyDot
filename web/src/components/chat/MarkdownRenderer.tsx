@@ -1,24 +1,54 @@
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
-import remarkMath from 'remark-math';
-import rehypeHighlight from 'rehype-highlight';
-import rehypeKatex from 'rehype-katex';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
-import React, { useState, useMemo, memo } from 'react';
+import React, { useState, useMemo, useSyncExternalStore, memo } from 'react';
 import { Copy, Check } from 'lucide-react';
 import { MermaidDiagram } from './MermaidDiagram';
 import { PreviewDialog } from './PreviewDialog';
 import { resolveMarkdownImageSrc } from '../../utils/markdownImageSrc';
-import 'highlight.js/styles/github.css';
-import 'katex/dist/katex.min.css';
+
+const disabled = () => null;
+const skipSubscription = () => () => {};
+
+// Share a download across the timeline. On failure the original Markdown
+// remains readable, and a later subscriber can request the extension again.
+function createExtension<T extends object>(load: () => Promise<T>) {
+  const listeners = new Set<() => void>();
+  // undefined while loading, null when disabled or unavailable.
+  let value: T | null | undefined;
+  let loading = false;
+  const read = () => value;
+  function settle(result: T | null) {
+    loading = false;
+    value = result;
+    listeners.forEach((listener) => listener());
+  }
+  function subscribe(listener: () => void) {
+    listeners.add(listener);
+    if (!loading && !value) {
+      loading = true;
+      load().then(settle, () => settle(null));
+    }
+    return () => listeners.delete(listener);
+  }
+  return function useExtension(enabled: boolean) {
+    return useSyncExternalStore<T | null | undefined>(
+      enabled ? subscribe : skipSubscription,
+      enabled ? read : disabled,
+      disabled,
+    );
+  };
+}
+const useMath = createExtension(() => import('./markdown-math'));
+const useHighlight = createExtension(() => import('./markdown-highlight'));
 
 interface MarkdownRendererProps {
   content: string;
   groupJid?: string;
   variant?: 'chat' | 'docs';
-  /** When true, skip expensive plugins (KaTeX, sanitize) for faster streaming render */
+  /** When true, omit math and raw HTML processing while the message is streaming */
   streaming?: boolean;
   /** When true, force images to load eagerly. Required for offscreen render contexts (e.g. share-image export) where lazy-loaded images would otherwise never start fetching. */
   eagerImages?: boolean;
@@ -260,135 +290,119 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
       : 'text-sm leading-6 text-foreground';
   const tableTextClass = variant === 'chat' ? 'text-[0.95em]' : 'text-sm';
 
-  // Streaming mode: skip expensive KaTeX + sanitize for faster renders.
-  // singleDollarTextMath: false — disables `$...$` inline math so dollar-sign
-  // amounts ($113, $5.51) in everyday text aren't parsed as LaTeX. Block math
-  // ($$...$$) still works for the rare case real formulas are needed.
-  //
-  // 按内容启用重型插件：完整管线实测 ~18ms/条，首屏要一次性渲染十几条历史
-  // 消息。绝大多数消息既没有公式也没有代码块，检测两个廉价子串就能把 KaTeX
-  // 和 highlight 从这些消息的渲染路径上拿掉，且无视觉差异。安全相关的
-  // rehypeRaw + rehypeSanitize 永远保留。
-  const hasMath = content.includes('$$');
-  const hasCodeFence = content.includes('```') || content.includes('~~~');
-  const remarkPluginsList = useMemo(
-    () =>
-      streaming || !hasMath
-        ? [remarkGfm, remarkBreaks]
-        : [
-            remarkGfm,
-            remarkBreaks,
-            [remarkMath, { singleDollarTextMath: false }] as const,
-          ],
-    [streaming, hasMath],
+  // Single-dollar amounts are prose. Keep math disabled while streaming.
+  const math = useMath(!streaming && content.includes('$$'));
+  const highlight = useHighlight(
+    content.includes('```') || content.includes('~~~'),
   );
-  const rehypePluginsList = useMemo(
-    () =>
-      streaming
-        ? hasCodeFence
-          ? [[rehypeHighlight, { plainText: ['mermaid'] }] as const]
-          : []
-        : [
-            rehypeRaw,
-            ...(hasCodeFence
-              ? [[rehypeHighlight, { plainText: ['mermaid'] }] as const]
-              : []),
-            ...(hasMath
-              ? [[rehypeKatex, { throwOnError: false, strict: false }] as const]
-              : []),
-            [rehypeSanitize, sanitizeSchema] as const,
-          ],
-    [streaming, hasCodeFence, hasMath],
+  const pending = math === undefined || highlight === undefined;
+
+  const remarkPlugins: NonNullable<Options['remarkPlugins']> = [
+    remarkGfm,
+    remarkBreaks,
+  ];
+  if (math)
+    remarkPlugins.push([math.remarkMath, { singleDollarTextMath: false }]);
+  const rehypePlugins: NonNullable<Options['rehypePlugins']> = [];
+  if (!streaming) rehypePlugins.push(rehypeRaw);
+  if (highlight)
+    rehypePlugins.push([highlight.rehypeHighlight, { plainText: ['mermaid'] }]);
+  if (math) rehypePlugins.push([math.rehypeKatex, { strict: false }]);
+  if (!streaming) rehypePlugins.push([rehypeSanitize, sanitizeSchema]);
+
+  // Loading an enhancement must not remount open image previews or copy controls.
+  const components = useMemo<Components>(
+    () => ({
+      code: (props) => <CodeBlock {...props} variant={variant} />,
+      img: ({ src, alt }) => (
+        <MarkdownImage
+          key={src}
+          src={src ? resolveMarkdownImageSrc(src, groupJid) : undefined}
+          alt={alt}
+          loading={eagerImages ? 'eager' : 'lazy'}
+        />
+      ),
+      a: ({ href, children }) => (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-primary hover:text-primary underline break-all"
+        >
+          {children}
+        </a>
+      ),
+      table: ({ children }) => (
+        <div
+          className="my-4 max-w-full overflow-x-auto overflow-y-hidden overscroll-x-contain [-webkit-overflow-scrolling:touch] [touch-action:pan-x_pan-y]"
+          data-swipe-back-ignore="true"
+        >
+          <table className="min-w-full border-collapse border border-border">
+            {children}
+          </table>
+        </div>
+      ),
+      thead: ({ children }) => <thead className="bg-muted">{children}</thead>,
+      tbody: ({ children }) => (
+        <tbody className="divide-y divide-border">{children}</tbody>
+      ),
+      tr: ({ children }) => (
+        <tr className="even:bg-surface odd:bg-muted/30">{children}</tr>
+      ),
+      th: ({ children }) => (
+        <th
+          className={`px-4 py-2 text-left font-semibold text-foreground border border-border whitespace-nowrap align-top ${tableTextClass}`}
+        >
+          {children}
+        </th>
+      ),
+      td: ({ children }) => (
+        <td
+          className={`px-4 py-2 text-foreground border border-border whitespace-nowrap align-top ${tableTextClass}`}
+        >
+          {children}
+        </td>
+      ),
+      ul: ({ children }) => (
+        <ul className="list-disc pl-6 my-2 space-y-1">{children}</ul>
+      ),
+      ol: ({ children }) => (
+        <ol className="list-decimal pl-6 my-2 space-y-1">{children}</ol>
+      ),
+      li: ({ children }) => (
+        <li className="[&>p]:inline [&>p]:my-0">{children}</li>
+      ),
+      p: ({ children }) => <p className="my-2">{children}</p>,
+      h1: ({ children }) => (
+        <h1 className="text-2xl font-bold mt-6 mb-4 leading-tight">
+          {children}
+        </h1>
+      ),
+      h2: ({ children }) => (
+        <h2 className="text-xl font-bold mt-5 mb-3 leading-tight">
+          {children}
+        </h2>
+      ),
+      h3: ({ children }) => (
+        <h3 className="text-lg font-semibold mt-4 mb-2 leading-snug">
+          {children}
+        </h3>
+      ),
+      blockquote: ({ children }) => (
+        <blockquote className="border-l-4 border-border pl-4 my-4 text-muted-foreground italic">
+          {children}
+        </blockquote>
+      ),
+    }),
+    [variant, tableTextClass, groupJid, eagerImages],
   );
 
   return (
-    <div className={textSizeClass}>
+    <div className={textSizeClass} aria-busy={pending || undefined}>
       <ReactMarkdown
-        remarkPlugins={remarkPluginsList as any}
-        rehypePlugins={rehypePluginsList as any}
-        components={{
-          code: (props) => <CodeBlock {...props} variant={variant} />,
-          img: ({ src, alt }) => (
-            <MarkdownImage
-              src={src ? resolveMarkdownImageSrc(src, groupJid) : undefined}
-              alt={alt}
-              loading={eagerImages ? 'eager' : 'lazy'}
-            />
-          ),
-          a: ({ href, children }) => (
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-primary hover:text-primary underline break-all"
-            >
-              {children}
-            </a>
-          ),
-          table: ({ children }) => (
-            <div
-              className="my-4 max-w-full overflow-x-auto overflow-y-hidden overscroll-x-contain [-webkit-overflow-scrolling:touch] [touch-action:pan-x_pan-y]"
-              data-swipe-back-ignore="true"
-            >
-              <table className="min-w-full border-collapse border border-border">
-                {children}
-              </table>
-            </div>
-          ),
-          thead: ({ children }) => (
-            <thead className="bg-muted">{children}</thead>
-          ),
-          tbody: ({ children }) => (
-            <tbody className="divide-y divide-border">{children}</tbody>
-          ),
-          tr: ({ children }) => (
-            <tr className="even:bg-surface odd:bg-muted/30">{children}</tr>
-          ),
-          th: ({ children }) => (
-            <th
-              className={`px-4 py-2 text-left font-semibold text-foreground border border-border whitespace-nowrap align-top ${tableTextClass}`}
-            >
-              {children}
-            </th>
-          ),
-          td: ({ children }) => (
-            <td
-              className={`px-4 py-2 text-foreground border border-border whitespace-nowrap align-top ${tableTextClass}`}
-            >
-              {children}
-            </td>
-          ),
-          ul: ({ children }) => (
-            <ul className="list-disc pl-6 my-2 space-y-1">{children}</ul>
-          ),
-          ol: ({ children }) => (
-            <ol className="list-decimal pl-6 my-2 space-y-1">{children}</ol>
-          ),
-          li: ({ children }) => (
-            <li className="[&>p]:inline [&>p]:my-0">{children}</li>
-          ),
-          p: ({ children }) => <p className="my-2">{children}</p>,
-          h1: ({ children }) => (
-            <h1 className="text-2xl font-bold mt-6 mb-4 leading-tight">
-              {children}
-            </h1>
-          ),
-          h2: ({ children }) => (
-            <h2 className="text-xl font-bold mt-5 mb-3 leading-tight">
-              {children}
-            </h2>
-          ),
-          h3: ({ children }) => (
-            <h3 className="text-lg font-semibold mt-4 mb-2 leading-snug">
-              {children}
-            </h3>
-          ),
-          blockquote: ({ children }) => (
-            <blockquote className="border-l-4 border-border pl-4 my-4 text-muted-foreground italic">
-              {children}
-            </blockquote>
-          ),
-        }}
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        components={components}
       >
         {content}
       </ReactMarkdown>

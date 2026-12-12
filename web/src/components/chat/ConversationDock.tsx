@@ -2,7 +2,13 @@ import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 
 /** Layout only: no submission, draft, ownership or execution state. */
-export function ConversationDock({ children }: { children: ReactNode }) {
+export function ConversationDock({
+  children,
+  work,
+}: {
+  children: ReactNode;
+  work?: ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const { keyboardHeight } = useKeyboardHeight();
   useLayoutEffect(() => {
@@ -30,6 +36,9 @@ export function ConversationDock({ children }: { children: ReactNode }) {
   }, []);
   return (
     <div ref={ref} data-composer-dock className="conversation-dock">
+      {/* Include status and approvals in the measured height so the composer
+          never covers an action, even when the keyboard opens. */}
+      {work && <div className="conversation-work">{work}</div>}
       {children}
     </div>
   );

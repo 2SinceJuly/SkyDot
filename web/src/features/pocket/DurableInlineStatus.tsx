@@ -3,6 +3,7 @@ import { DurableApprovals } from './DurableApprovals';
 import { ComputerApprovals } from './ComputerApprovals';
 import { useDurableControl } from './useDurableControl';
 import {
+  sessionExecutionState,
   durableInputNeedsAction,
   durableStatusLine,
   durableStatusNeedsAction,
@@ -37,15 +38,16 @@ export function DurableInlineStatus({
   const sourceFailure = progress
     ? (progress.failure ?? null)
     : (snapshot?.failure ??
-      (latestInput?.state === 'failed' ? (latestInput.failure ?? null) : null));
+      (durableInputNeedsAction(latestInput)
+        ? (latestInput?.failure ?? null)
+        : null));
   // A new input can already be running while the previous failure snapshot is
   // still in the store. Show the failure card only for a settled run.
   const failure = busy ? null : sourceFailure;
-  const executionState = failure
-    ? 'failed'
-    : pendingApprovals > 0
-      ? 'waiting_for_approval'
-      : (progress?.executionState ?? snapshot?.executionState);
+  const executionState =
+    failure && failure.kind !== 'aborted'
+      ? 'failed'
+      : sessionExecutionState(snapshot, progress);
   const line = durableStatusLine({
     dotName,
     executionState,

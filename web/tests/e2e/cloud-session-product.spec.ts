@@ -43,9 +43,7 @@ async function cloudProductScenario(
   const approvalMode = goalMode || info.title.startsWith('Cloud approval');
   test.setTimeout(goalMode ? 210000 : approvalMode ? 120000 : 90000);
   const repository = fileURLToPath(new URL('../../../', import.meta.url));
-  const root = fs.mkdtempSync(
-    path.join(os.tmpdir(), 'skydot-cloud-browser-'),
-  );
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skydot-cloud-browser-'));
   const webPort = await port(),
     cloudPort = await port();
   const origin = `http://127.0.0.1:${webPort}`,
@@ -388,20 +386,27 @@ async function cloudProductScenario(
         .getByRole('button', { name: '新建云端会话', exact: true })
         .click();
       await expect(computer).toHaveURL(/agent=/);
+      await expect(
+        computer.getByRole('dialog', { name: '对话列表', exact: true }),
+      ).toBeHidden();
       id = new URL(computer.url()).searchParams.get('agent')!;
       sessionRoute = computer.url();
       await phone.goto(sessionRoute);
-      await expect(computer.getByPlaceholder('输入消息...')).toBeEnabled();
-      await computer
-        .getByPlaceholder('输入消息...')
-        .fill('Inspect the cloud evidence.');
-      await computer.getByPlaceholder('输入消息...').press('Enter');
+      const composer = computer.getByRole('textbox', { name: '消息内容' });
+      await expect(composer).toBeEnabled();
+      await expect(
+        phone.getByRole('textbox', { name: '消息内容' }),
+      ).toBeEnabled();
+      await composer.fill('Inspect the cloud evidence.');
+      await composer.press('Enter');
     }
     const runtimePath = `${origin}/api/groups/${encodeURIComponent(jid)}/sessions/${id}/runtime`;
     await expect.poll(() => modelRequests).toBe(1);
     if (approvalMode) {
       release?.();
-      await expect(phone.getByLabel('持久执行状态')).toContainText('等待批准');
+      await expect(
+        phone.getByRole('button', { name: / · 等你确认/ }),
+      ).toBeVisible();
       await expect(phone.getByLabel('持久执行审批')).toContainText(
         'CLOUD_BROWSER_ARTIFACT',
       );
@@ -590,7 +595,9 @@ async function cloudProductScenario(
       return;
     }
     for (const page of [computer, phone])
-      await expect(page.getByLabel('持久执行状态')).toContainText('正在执行');
+      await expect(
+        page.getByRole('button', { name: / · 正在处理/ }),
+      ).toBeVisible();
     await phone
       .getByRole('button', { name: '跨设备接续', exact: true })
       .click();
@@ -642,8 +649,14 @@ async function cloudProductScenario(
     await expect(
       phone.getByText('CLOUD_BROWSER_RESULT', { exact: true }),
     ).toHaveCount(1);
-    await expect(phone.getByLabel('持久执行状态')).toContainText('暂未运行');
+    await expect(
+      phone.getByRole('textbox', { name: '消息内容' }),
+    ).toBeEnabled();
+    await expect(phone.locator('main button[aria-live="polite"]')).toHaveCount(
+      0,
+    );
     const after = await (await mobile.request.get(runtimePath)).json();
+    expect(after.executionState).toBe('idle');
     expect(
       after.inputs.map((row: { submission_id: number }) => row.submission_id),
     ).toEqual(

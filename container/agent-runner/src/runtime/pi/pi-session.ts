@@ -11,7 +11,15 @@ import type {
   RuntimeResult,
   RuntimeSession,
 } from '../types.js';
+import { detectImageMimeTypeFromBase64Strict } from '../../image-detector.js';
 import { PiSubAgentAdapter } from './pi-subagents.js';
+
+function piImages(input: RuntimeInput) {
+  return input.images?.flatMap(({ data, mimeType }) => {
+    const type = detectImageMimeTypeFromBase64Strict(data) || mimeType;
+    return type ? [{ type: 'image' as const, data, mimeType: type }] : [];
+  });
+}
 
 function textFromMessage(message: unknown): string {
   if (!message || typeof message !== 'object') return '';
@@ -108,6 +116,9 @@ export function mapPiEvent(
         statusText: `queued: ${event.steering.length} steer / ${event.followUp.length} follow-up`,
       };
     case 'agent_end': {
+      // Pi emits an agent_end for each retryable attempt. Only its final
+      // result may settle the host's input receipt.
+      if (event.willRetry) return undefined;
       const assistant = [...event.messages]
         .reverse()
         .find((message) => message.role === 'assistant');
@@ -232,23 +243,15 @@ export class PiRuntimeSession implements RuntimeSession {
   }
 
   async prompt(input: RuntimeInput): Promise<void> {
-    await this.session.prompt(input.text, {
-      images: input.images
-        ?.filter((image) => !!image.mimeType)
-        .map((image) => ({
-          type: 'image' as const,
-          data: image.data,
-          mimeType: image.mimeType || 'image/jpeg',
-        })),
-    });
+    await this.session.prompt(input.text, { images: piImages(input) });
   }
 
   async steer(input: RuntimeInput): Promise<void> {
-    await this.session.steer(input.text);
+    await this.session.steer(input.text, piImages(input));
   }
 
   async followUp(input: RuntimeInput): Promise<void> {
-    await this.session.followUp(input.text);
+    await this.session.followUp(input.text, piImages(input));
   }
 
   async abort(): Promise<void> {

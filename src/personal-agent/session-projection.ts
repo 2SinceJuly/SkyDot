@@ -1,3 +1,4 @@
+import { goalStepChatText } from './goal-context.js';
 import { createHash } from 'node:crypto';
 import {
   InboxDoc,
@@ -53,10 +54,12 @@ export function projectDurableSession(
           submissionId: item.id,
           inputId: input?.id ?? null,
           mode: item.mode,
-          content:
+          content: goalStepChatText(
+            input,
             plainTextInbox && typeof item.content === 'string'
               ? item.content
               : (payload?.content ?? ''),
+          ),
           requestId: input?.request_id ?? null,
         };
       }),

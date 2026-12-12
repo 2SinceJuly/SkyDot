@@ -95,8 +95,10 @@ function waitForRenderComplete(container: HTMLElement): Promise<void> {
     }
 
     function check() {
-      // Mermaid loading placeholders use animate-pulse
-      const loading = container.querySelectorAll('.animate-pulse');
+      // Mermaid uses a placeholder. Optional Markdown plugins mark their content busy.
+      const loading = container.querySelectorAll(
+        '.animate-pulse, [aria-busy=true]',
+      );
       const images = container.querySelectorAll('img');
       images.forEach(watchImage);
       // `complete` is true once the image has either successfully loaded OR
@@ -109,7 +111,11 @@ function waitForRenderComplete(container: HTMLElement): Promise<void> {
       }
     }
 
-    observer.observe(container, { childList: true, subtree: true });
+    observer.observe(container, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ['aria-busy'],
+    });
     check();
   });
 }

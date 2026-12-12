@@ -13,9 +13,6 @@ export type FontStyle = 'default' | 'anthropic';
 const THEME_KEY = 'skydot-theme';
 const SCHEME_KEY = 'skydot-color-scheme';
 const FONT_KEY = 'skydot-font-style';
-const LEGACY_THEME_KEY = 'skydot-theme';
-const LEGACY_SCHEME_KEY = 'skydot-color-scheme';
-const LEGACY_FONT_KEY = 'skydot-font-style';
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -33,9 +30,7 @@ function getSystemTheme(): 'light' | 'dark' {
 // 存储语义与之对称——无 key = light；「深色」「跟随系统」都显式落 key。
 function readTheme(): Theme {
   if (typeof window === 'undefined') return 'light';
-  const stored =
-    window.localStorage.getItem(THEME_KEY) ??
-    window.localStorage.getItem(LEGACY_THEME_KEY);
+  const stored = window.localStorage.getItem(THEME_KEY);
   if (stored === 'light' || stored === 'dark' || stored === 'system')
     return stored;
   return 'light';
@@ -43,9 +38,7 @@ function readTheme(): Theme {
 
 function readColorScheme(): ColorScheme {
   if (typeof window === 'undefined') return 'default';
-  const stored =
-    window.localStorage.getItem(SCHEME_KEY) ??
-    window.localStorage.getItem(LEGACY_SCHEME_KEY);
+  const stored = window.localStorage.getItem(SCHEME_KEY);
   if (
     stored === 'default' ||
     stored === 'mint' ||
@@ -59,9 +52,7 @@ function readColorScheme(): ColorScheme {
 
 function readFontStyle(): FontStyle {
   if (typeof window === 'undefined') return 'default';
-  const stored =
-    window.localStorage.getItem(FONT_KEY) ??
-    window.localStorage.getItem(LEGACY_FONT_KEY);
+  const stored = window.localStorage.getItem(FONT_KEY);
   if (stored === 'default' || stored === 'anthropic') return stored;
   return 'default';
 }
@@ -108,9 +99,38 @@ function applyFontStyle(style: FontStyle) {
   );
 }
 
+function onStorage(event: StorageEvent) {
+  if (
+    event.key === null ||
+    [THEME_KEY, SCHEME_KEY, FONT_KEY].includes(event.key)
+  )
+    notify();
+}
+
+// All consumers (including the toaster) share one pair of browser listeners.
 function subscribe(cb: () => void) {
+  if (!listeners.size) {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    window.addEventListener('storage', onStorage);
+    media.addEventListener('change', notify);
+    stopListening = () => {
+      window.removeEventListener('storage', onStorage);
+      media.removeEventListener('change', notify);
+    };
+  }
   listeners.add(cb);
-  return () => listeners.delete(cb);
+  return () => {
+    listeners.delete(cb);
+    if (!listeners.size) {
+      stopListening?.();
+      stopListening = undefined;
+    }
+  };
+}
+let stopListening: (() => void) | undefined;
+
+function readResolvedTheme() {
+  return resolveTheme(readTheme());
 }
 
 export function useTheme() {
@@ -118,6 +138,11 @@ export function useTheme() {
     subscribe,
     readTheme,
     () => 'light' as Theme,
+  );
+  const resolvedTheme = useSyncExternalStore(
+    subscribe,
+    readResolvedTheme,
+    () => 'light' as const,
   );
   const colorScheme = useSyncExternalStore(
     subscribe,
@@ -131,26 +156,14 @@ export function useTheme() {
   );
 
   useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
+    applyTheme(resolvedTheme);
+  }, [resolvedTheme]);
   useEffect(() => {
     applyColorScheme(colorScheme);
   }, [colorScheme]);
   useEffect(() => {
     applyFontStyle(fontStyle);
   }, [fontStyle]);
-
-  useEffect(() => {
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const handler = () => {
-      if (readTheme() === 'system') {
-        applyTheme('system');
-        notify();
-      }
-    };
-    mq.addEventListener('change', handler);
-    return () => mq.removeEventListener('change', handler);
-  }, []);
 
   const setTheme = useCallback((t: Theme) => {
     if (t === 'light') window.localStorage.removeItem(THEME_KEY);
@@ -181,7 +194,7 @@ export function useTheme() {
 
   return {
     theme,
-    resolvedTheme: resolveTheme(theme),
+    resolvedTheme,
     colorScheme,
     fontStyle,
     toggle,

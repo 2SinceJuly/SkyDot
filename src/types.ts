@@ -910,6 +910,7 @@ export type WsMessageOut =
         toolStatus: string | null;
         retrying: boolean;
         pendingApprovals: number;
+        queueDigest?: string;
       };
     }
   | {

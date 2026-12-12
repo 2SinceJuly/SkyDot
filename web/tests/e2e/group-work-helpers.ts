@@ -25,3 +25,22 @@ export async function closeGroupWork(page: Page) {
     await expect(sheet).not.toBeVisible();
   }
 }
+
+/** The owner can opt out of replies for a plain group message. */
+export async function checkGroupReplies(page: Page, enabled: boolean) {
+  await page.getByRole('button', { name: '群聊设置', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: '群聊设置', exact: true });
+  const replies = settings.getByRole('checkbox', {
+    name: '发送消息时让 Dot 回复',
+    exact: true,
+  });
+  await expect(replies).toBeChecked();
+  if (!enabled) {
+    await replies.uncheck();
+    await expect(replies).not.toBeChecked();
+  }
+  await settings
+    .getByRole('button', { name: '关闭群聊设置', exact: true })
+    .click();
+  await expect(settings).not.toBeVisible();
+}

@@ -30,6 +30,15 @@ type WaitRow = {
   state: 'waiting' | 'ready' | 'done' | 'cancelled' | 'blocked' | 'expired';
   attempts: number;
 };
+// Waiting for human approval needs only a periodic safety check. A lost
+// receipt is a transport interruption: reconcile promptly with bounded
+// backoff, using the attempt already charged when the tool parked.
+function checkDelay(row: WaitRow) {
+  return row.kind === 'receipt' && row.state === 'waiting'
+    ? Math.min(60_000, 1_000 * 2 ** Math.max(0, row.attempts - 1))
+    : 60_000;
+}
+
 export interface ApprovalExecutionPolicy {
   belongs(intent: CloudArtifactIntent): boolean;
   deadline(intent: CloudArtifactIntent): number;
@@ -91,11 +100,12 @@ export class ApprovalWaits
     const intent =
       row &&
       (JSON.parse(row.payload) as { intent: CloudArtifactIntent }).intent;
-    if (!intent || (this.execution && !this.execution.belongs(intent))) return;
+    if (!row || !intent || (this.execution && !this.execution.belongs(intent)))
+      return;
     await this.lifecycle.jobs.push({
       id: `approval:${taskId}`,
       fn: 'check',
-      time: Math.min(Date.now() + 60000, this.deadline(intent)),
+      time: Math.min(Date.now() + checkDelay(row), this.deadline(intent)),
       payload: { task_id: taskId },
       singleflight: true,
       recoveryLoop: true,
@@ -135,14 +145,13 @@ export class ApprovalWaits
     const intent =
       row &&
       (JSON.parse(row.payload) as { intent: CloudArtifactIntent }).intent;
-    return pending
-      ? {
-          rescheduleAt: Math.min(
-            Date.now() + 60000,
-            intent ? this.deadline(intent) : this.binding().deadline_at,
-          ),
-        }
-      : undefined;
+    if (!pending || !row || !intent) return;
+    return {
+      rescheduleAt: Math.min(
+        Date.now() + checkDelay(row),
+        this.deadline(intent),
+      ),
+    };
   }
   private deadline(intent: CloudArtifactIntent) {
     return this.execution?.deadline(intent) ?? this.binding().deadline_at;

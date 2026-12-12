@@ -129,3 +129,28 @@ test('a newly running input hides the previous failure card and actions', () => 
   expect(host.textContent).not.toContain('检查模型设置');
   expect(host.textContent).not.toContain('继续');
 });
+
+test('a cancelled queued input does not turn successful work into a retry prompt', () => {
+  state.snapshot = {
+    ...snapshot(null),
+    executionState: 'idle',
+    inputs: [
+      { state: 'completed' },
+      { state: 'failed', disposition: 'cancelled', failure: null },
+    ],
+  };
+  state.progress = null;
+  render();
+  expect(host.textContent).toBe('');
+});
+
+test('a goal waiting for its device is explained even when the live turn is busy', () => {
+  state.snapshot = {
+    ...snapshot(null, true),
+    goal: { status: 'waiting_for_device' },
+  };
+  state.progress = null;
+  render();
+  expect(host.textContent).toContain('Mini · 等待设备');
+  expect(host.textContent).not.toContain('正在处理');
+});

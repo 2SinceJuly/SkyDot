@@ -69,7 +69,7 @@ With both Goal and Durable rollout flags enabled, `POST /api/goals` in an author
 
 正式 `POST /api/messages` 对 Durable Session 要求稳定 `requestId`（或请求头），绑定完整执行参数，返回 `messageId`、`submissionId`、`runtime: pi-durable` 等回执。结果不确定时只用原标识查询或重试。附件、旧 WebSocket 直接发送和 `/clear` 暂不支持，不会降级到 Coding Agent 执行。
 
-- `GET /api/groups/:jid/sessions/:sessionId/runtime`：授权的产品回执、Goal、审批、进程 `epoch`、持久化 `revision` 及已提交 `live`（实际运行、模型文本、工具状态、队列与摘要）；失败输入还会返回脱敏后的 `failure`（`kind`、HTTP `status`、短消息、`retryable`、处理建议），费用状态仍为 `unpriced`。WebSocket 的 `durable_session_update` 携带 `epoch`、`revision`，并可以附带小块 `progress`（状态、当前工具、部分文本、待确认数量、最新失败）。客户端用 progress 更新当前可见状态，断线重连后仍重新获取完整快照；revision 不是跨库原子事务。
+- `GET /api/groups/:jid/sessions/:sessionId/runtime`：授权的产品回执、Goal、审批、进程 `epoch`、持久化 `revision` 及已提交 `live`（实际运行、模型文本、工具状态、队列与摘要）；失败输入还会返回脱敏后的 `failure`（`kind`、HTTP `status`、短消息、`retryable`、处理建议），费用状态仍为 `unpriced`。WebSocket 的 `durable_session_update` 携带 `epoch`、`revision`，并可以附带小块 `progress`（状态、当前工具、部分文本、待确认数量、队列摘要、最新失败）。队列摘要或待确认状态变化时，客户端重新读取授权快照获取可操作内容。纯文本增量只更新当前可见状态，断线重连后仍重新获取完整快照；revision 不是跨库原子事务。
 - `POST /api/groups/:jid/sessions/:sessionId/abort`：当前主人中止 Conversation，包括其排队输入；原有 virtual-JID `/interrupt` 也路由到实际 Durable executor。
 - `POST /api/groups/:jid/sessions/:sessionId/controls`：`{requestId, command}`；command 使用快照的 `expectedQueueDigest`，支持 `edit`（submissionId/content）、`cancel`（submissionId）、`steer`（submissionId）、`reorder`（完整 submissionIds）及 `abort`（确切 taskId）。返回稳定 `{control:{id,requestId,state:applied|rejected}}`；队列或目标变化记为 rejected，不修改执行。重试必须保留原完整参数和 requestId；更改参数返回 409。
 - `controls` 的 abort 只标记该 taskId，旧请求不会中止后来的运行；兼容 `/abort` 与 virtual-JID `/interrupt` 仍按 Conversation 范围中止并撤回排队输入。内部 write 不能编辑或移动。
@@ -110,7 +110,7 @@ Public：
 - `POST /api/auth/logout`
 - `GET /api/auth/me`
 - `PUT /api/auth/profile`
-- `PUT /api/auth/password`
+- `PUT /api/auth/password`，当前密码错误返回 `401` 和 `code: CURRENT_PASSWORD_INCORRECT`，当前会话保持有效。
 - `GET /api/auth/sessions`
 - `DELETE /api/auth/sessions/:id`
 - `POST /api/auth/avatar`
@@ -364,12 +364,12 @@ Legacy 渠道 facade 位于 `/api/config/user-im/*`，涵盖飞书、Telegram、
 
 ## 定时任务
 
-- `GET|POST /api/tasks`
+- `GET|POST /api/tasks`，列表中的 `timezone` 是 Cron 的实际调度时区。创建一次性任务时，执行时间必须在未来。
 - `GET /api/tasks/attention`：当前用户被阻断或等待确认的持久工作，不依赖 Personal Goals
 
 `SKYDOT_DURABLE_MAIN=true`（同时需要 `SKYDOT_DURABLE_RUNTIME=true` 和 Host 工作区）让还没有助手回复的主会话改走 Pi Durable，并在界面上打开那条对话。已经有编码助手回复的主会话保持原路径。`SKYDOT_CLOUD_MAX_MODEL_STEPS` 可把新的 Cloud 会话步数上限从 24 调到 1–64。自动批准的只读电脑调用不计入每会话 100 条 MCP 审批上限。
 
-- `PATCH|DELETE /api/tasks/:id`
+- `PATCH|DELETE /api/tasks/:id`，已完成任务改期且未指定状态时转为暂停，手动启用后才会再次执行。
 - `POST /api/tasks/:id/restore`
 - `POST /api/tasks/:id/runs`
 - `GET /api/tasks/:id/runs`
@@ -377,7 +377,7 @@ Legacy 渠道 facade 位于 `/api/config/user-im/*`，涵盖飞书、Telegram、
 - `POST /api/tasks/runs/:runId/cancel`
 - `POST /api/tasks/:id/run`，旧立即运行入口
 - `GET /api/tasks/:id/logs`，旧日志入口
-- `POST /api/tasks/ai`
+- `POST /api/tasks/ai`，解析完成前 `schedule_value` 为空。AI 返回的一次性时间须包含时区偏移或 `Z`，解析失败后保留原始描述并暂停。先设置合法的执行时间，再启用计划。
 - `POST /api/tasks/parse`
 
 写入使用 revision 或 idempotency key 防止并发覆盖和重复运行。运行状态与通知状态

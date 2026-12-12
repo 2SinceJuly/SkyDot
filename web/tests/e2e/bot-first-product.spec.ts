@@ -16,9 +16,7 @@ for (const base of ['', '/mini']) {
   }) => {
     test.setTimeout(150000);
     const repository = fileURLToPath(new URL('../../../', import.meta.url));
-    const root = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'skydot-bot-product-'),
-    );
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skydot-bot-product-'));
     const desktop = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       isMobile: false,
@@ -330,11 +328,14 @@ for (const base of ['', '/mini']) {
       expect(models).toBe(1);
       await computer.goto(`${origin}/bots?view=team`);
       await computer
-        .getByRole('link', { name: '创建 Bot', exact: true })
+        .getByRole('button', { name: '新建 Dot / 群聊', exact: true })
         .click();
       await computer
         .getByRole('dialog', { name: '创建新 Dot', exact: true })
         .getByRole('button', { name: '关闭新建 Dot', exact: true })
+        .click();
+      await computer
+        .getByRole('link', { name: 'Dot 配置', exact: true })
         .click();
       await computer
         .getByRole('button', { name: '高级配置创建', exact: true })
@@ -731,7 +732,7 @@ for (const base of ['', '/mini']) {
       );
       await mobile.goto(`${origin}/#${base}/bots?view=team`);
       await expect(
-        mobile.getByText('你的团队还没有 Bot。', {
+        mobile.getByText('你的团队还没有 Dot。', {
           exact: true,
         }),
       ).toBeVisible();

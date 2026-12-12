@@ -102,6 +102,7 @@ export interface TaskRun {
 export type TaskRunLog = TaskRun;
 
 interface TasksState {
+  timezone: string;
   tasks: ScheduledTask[];
   logs: Record<string, TaskRunLog[]>;
   loading: boolean;
@@ -121,7 +122,11 @@ interface TasksState {
     contextMode?: 'group' | 'isolated',
   ) => Promise<void>;
   updateTaskStatus: (id: string, status: 'active' | 'paused') => Promise<void>;
-  updateTask: (id: string, fields: Record<string, unknown>) => Promise<void>;
+  updateTask: (
+    id: string,
+    fields: Record<string, unknown>,
+    revision: number | undefined,
+  ) => Promise<void>;
   deleteTask: (id: string, revision?: number) => Promise<void>;
   restoreTask: (id: string, revision?: number) => Promise<void>;
   purgeTasks: (ids: string[]) => Promise<number>;
@@ -139,7 +144,10 @@ function normalizeOnceScheduleValue(value: string): string {
   return new Date(trimmed).toISOString();
 }
 
+let latestListRequest = 0;
+
 export const useTasksStore = create<TasksState>((set, get) => ({
+  timezone: '服务器时区',
   tasks: [],
   logs: {},
   loading: false,
@@ -148,22 +156,27 @@ export const useTasksStore = create<TasksState>((set, get) => ({
   groupNames: {},
 
   loadTasks: async () => {
+    const request = ++latestListRequest;
     set({ loading: true });
     try {
       const data = await api.get<{
+        timezone?: string;
         tasks: ScheduledTask[];
         runningTaskIds?: string[];
         groupNames?: Record<string, string>;
       }>('/api/tasks?include_deleted=1');
+      if (request !== latestListRequest) return;
       set({
+        timezone: data.timezone || '服务器时区',
         tasks: data.tasks,
         runningTaskIds: new Set(data.runningTaskIds || []),
         groupNames: data.groupNames || {},
         loading: false,
         error: null,
       });
-    } catch (err) {
-      set({ loading: false, error: extractErrorMessage(err) });
+    } catch {
+      if (request !== latestListRequest) return;
+      set({ loading: false, error: '任务列表刷新失败，请稍后重试。' });
     }
   },
 
@@ -178,41 +191,37 @@ export const useTasksStore = create<TasksState>((set, get) => ({
     chatJid?: string,
     contextMode?: 'group' | 'isolated',
   ) => {
-    try {
-      const normalizedScheduleValue =
-        scheduleType === 'once'
-          ? normalizeOnceScheduleValue(scheduleValue)
-          : scheduleValue.trim();
+    const normalizedScheduleValue =
+      scheduleType === 'once'
+        ? normalizeOnceScheduleValue(scheduleValue)
+        : scheduleValue.trim();
 
-      const body: Record<string, unknown> = {
-        prompt: prompt.trim(),
-        schedule_type: scheduleType,
-        schedule_value: normalizedScheduleValue,
-      };
-      if (executionType) {
-        body.execution_type = executionType;
-      }
-      if (executionMode) {
-        body.execution_mode = executionMode;
-      }
-      if (scriptCommand) {
-        body.script_command = scriptCommand;
-      }
-      if (notifyChannels !== undefined) {
-        body.notify_channels = notifyChannels;
-      }
-      if (chatJid) {
-        body.chat_jid = chatJid;
-      }
-      if (contextMode) {
-        body.context_mode = contextMode;
-      }
-      await api.post('/api/tasks', body);
-      set({ error: null });
-      await get().loadTasks();
-    } catch (err) {
-      set({ error: extractErrorMessage(err) });
+    const body: Record<string, unknown> = {
+      prompt: prompt.trim(),
+      schedule_type: scheduleType,
+      schedule_value: normalizedScheduleValue,
+    };
+    if (executionType) {
+      body.execution_type = executionType;
     }
+    if (executionMode) {
+      body.execution_mode = executionMode;
+    }
+    if (scriptCommand) {
+      body.script_command = scriptCommand;
+    }
+    if (notifyChannels !== undefined) {
+      body.notify_channels = notifyChannels;
+    }
+    if (chatJid) {
+      body.chat_jid = chatJid;
+    }
+    if (contextMode) {
+      body.context_mode = contextMode;
+    }
+    await api.post('/api/tasks', body);
+    set({ error: null });
+    await get().loadTasks();
   },
 
   updateTaskStatus: async (id: string, status: 'active' | 'paused') => {
@@ -229,12 +238,12 @@ export const useTasksStore = create<TasksState>((set, get) => ({
     }
   },
 
-  updateTask: async (id: string, fields: Record<string, unknown>) => {
+  updateTask: async (id, fields, revision) => {
     try {
-      const task = get().tasks.find((candidate) => candidate.id === id);
+      // Polling may have moved the list forward since this editor opened.
       await api.patch(`/api/tasks/${id}`, {
         ...fields,
-        expected_revision: task?.revision,
+        expected_revision: revision,
       });
       set({ error: null });
       await get().loadTasks();

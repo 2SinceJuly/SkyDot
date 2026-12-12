@@ -87,3 +87,54 @@ test('a fitting Cloud context is preserved in full and exposes only the supplied
   expect(parsed.instruction).toContain('Cloud capabilities listed');
   expect(parsed.instruction).not.toContain('Use read_workspace_file');
 });
+
+test.each([false, true])(
+  'queued Goal inputs use the objective without mutating native content (Cloud %s)',
+  async (cloud) => {
+    const { projectDurableSession } =
+      await import('../src/personal-agent/session-projection.js');
+    const context = snapshot();
+    const content = renderGoalStep(context, runId, cloud);
+    const payload = JSON.stringify({
+      content,
+      senderName: 'Personal Goal',
+      sender: context.owner_user_id,
+      followUpBehavior: 'queue',
+      execution: {
+        goalId: context.goal_id,
+        runId,
+        contextDigest: context.content_digest,
+      },
+    });
+    const input = {
+      id: 'scheduler',
+      request_id: `goal-run:${runId}`,
+      session_id: context.session_id,
+      payload,
+      submission_id: 1,
+      payload_digest: 'test',
+      state: 'submitted' as const,
+      created_at: new Date().toISOString(),
+      completed_at: null,
+      failure_json: null,
+    };
+    const items = [1, 2].map((id) => ({
+      id,
+      mode: 'followUp',
+      content: cloud ? content : payload,
+    }));
+    const view = { docs: { 'pi.inbox': { items } } } as unknown as Parameters<
+      typeof projectDurableSession
+    >[0];
+    const live = projectDurableSession(
+      view,
+      [input, { ...input, id: 'user', submission_id: 2, request_id: 'user' }],
+      cloud,
+    );
+    expect(live.queue.map((item) => item.content)).toEqual([
+      context.objective,
+      content,
+    ]);
+    expect(items[0].content).toBe(cloud ? content : payload);
+  },
+);

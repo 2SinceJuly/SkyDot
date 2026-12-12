@@ -93,9 +93,7 @@ test('one Dot Stop survives a lost receipt and reload without stopping the other
     await panel.getByRole('button', { name: '新建群聊', exact: true }).click();
     const form = panel.getByRole('form', { name: '新建群聊', exact: true });
     await form.getByLabel('群聊名称', { exact: true }).fill('单独停止验收');
-    await form
-      .getByRole('checkbox', { name: 'SkyDot', exact: true })
-      .uncheck();
+    await form.getByRole('checkbox', { name: 'SkyDot', exact: true }).uncheck();
     for (const name of ['开发搭子', '审阅搭子'])
       await form.getByRole('checkbox', { name, exact: true }).check();
     await form.getByRole('button', { name: '创建群聊', exact: true }).click();
@@ -145,6 +143,9 @@ test('one Dot Stop survives a lost receipt and reload without stopping the other
     await page.getByRole('option', { name: '审阅搭子', exact: true }).click();
     await composer.press('End');
     await composer.pressSequentially(' 请各自检查预览。');
+    await expect(composer).toHaveValue(
+      /^@开发搭子\s+@审阅搭子\s+请各自检查预览。$/,
+    );
     await page
       .getByRole('button', { name: '发送群聊消息', exact: true })
       .click();

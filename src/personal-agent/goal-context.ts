@@ -1,3 +1,7 @@
+import type {
+  ProductInput,
+  ProductInputPayload,
+} from './product-runtime-store.js';
 import type { PersonalGoalExecutionSnapshot } from '../types.js';
 
 export const CLOUD_GOAL_INPUT_LIMIT = 32768;
@@ -88,4 +92,49 @@ export function renderGoalStep(
       'Cloud Goal context cannot fit without losing core conditions',
     );
   return result;
+}
+
+export const goalStepRequestId = (runId: string) => `goal-run:${runId}`;
+export const GOAL_STEP_SENDER = 'Personal Goal';
+
+/** Present the original objective only for a scheduler-owned, unedited input.
+ * A user can paste the exact same JSON, including during an active Goal. */
+export function goalStepChatText(
+  input:
+    | Pick<ProductInput, 'request_id' | 'session_id' | 'payload'>
+    | undefined,
+  content: string,
+  chatJid?: string,
+): string {
+  if (!input?.request_id.startsWith('goal-run:')) return content;
+  try {
+    const payload = JSON.parse(input.payload) as ProductInputPayload;
+    const execution = payload.execution;
+    if (
+      !execution ||
+      payload.origin ||
+      payload.senderName !== GOAL_STEP_SENDER ||
+      input.request_id !== goalStepRequestId(execution.runId) ||
+      payload.content !== content
+    )
+      return content;
+    const step = JSON.parse(content);
+    const context = step?.context;
+    if (
+      step?.kind === 'personal_goal_step' &&
+      step.run_id === execution.runId &&
+      context?.goal_id === execution.goalId &&
+      context.content_digest === execution.contextDigest &&
+      context.session_id === input.session_id &&
+      context.owner_user_id === payload.sender &&
+      (!chatJid ||
+        chatJid === `${context.workspace_jid}#agent:${input.session_id}`) &&
+      typeof context.objective === 'string' &&
+      context.objective.trim()
+    )
+      return context.objective;
+  } catch {
+    // Legacy or malformed rows retain their original text.
+  }
+  return content;
 }

@@ -36,20 +36,31 @@ import {
 } from '../../stores/chat';
 import { useAuthStore } from '../../stores/auth';
 import { MessageList } from './MessageList';
-import { MessageInput } from './MessageInput';
+import { MessageInput, type MessageInputHandle } from './MessageInput';
 import { FilePanel } from './FilePanel';
 import { ContainerEnvPanel } from './ContainerEnvPanel';
 import {
   Sheet,
+  SheetTrigger,
+  SheetClose,
   SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
+import {
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+} from '@/components/ui/popover';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { PromptDialog } from '@/components/common/PromptDialog';
 import {
   ArrowLeft,
+  BookOpen,
+  Ellipsis,
+  History,
+  Bot,
   PanelLeft,
   Plus,
   ChevronDown,
@@ -151,6 +162,8 @@ export function ChatView({
     node.addEventListener('scroll', onScroll, true);
     return () => node.removeEventListener('scroll', onScroll, true);
   }, []);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const composer = useRef<MessageInputHandle>(null);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [showInteractionModeDialog, setShowInteractionModeDialog] =
     useState(false);
@@ -584,8 +597,9 @@ export function ChatView({
   const params = useParams<{ groupFolder?: string }>();
   useEffect(() => {
     if (!params.groupFolder) return;
-    if (botProfileId) return;
-    if (urlAgentId) return;
+    // Creating or picking a conversation owns the URL until the sheet closes.
+    // A concurrent list refresh must not restore the old ?sessions=1 location.
+    if (botProfileId || urlAgentId || mobileSessionsVisible) return;
     if (agents.length === 0) return;
     const remembered = getWorkspaceLastAgent(groupJid);
     if (!remembered) return;
@@ -608,6 +622,7 @@ export function ChatView({
     setSearchParams,
     params.groupFolder,
     botProfileId,
+    mobileSessionsVisible,
   ]);
 
   // Load messages for conversation agent tabs.
@@ -1143,6 +1158,117 @@ export function ChatView({
     );
   }
 
+  const detailsButton = (
+    <button
+      type="button"
+      className="product-icon-action"
+      aria-label="对话与能力详情"
+      title="对话与能力详情"
+    >
+      <Ellipsis size={19} aria-hidden="true" />
+    </button>
+  );
+  const connectedChannels =
+    isOwnHome && imStatus
+      ? Object.keys(imStatus)
+          .filter((channel) => imStatus[channel])
+          .map((channel) => CHANNEL_LABEL[channel] ?? channel)
+      : [];
+  const conversationDetails = (
+    <div className="text-sm">
+      <div className="space-y-1 border-b border-border px-3 pb-3 pt-1">
+        <p className="break-words font-medium">{contextSummary}</p>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-muted-foreground">
+          <dt>回复模式</dt>
+          <dd
+            aria-label={
+              interactionMode === 'proactive'
+                ? '当前为主动模式'
+                : '当前为 Assistant 模式'
+            }
+            title={
+              interactionMode === 'proactive'
+                ? '智能体决定何时发送消息，可分多条回复'
+                : '完成后发送一条主回复'
+            }
+          >
+            {interactionMode === 'proactive' ? '主动' : 'Assistant'}
+          </dd>
+          {group.execution_mode && (
+            <>
+              <dt>运行环境</dt>
+              <dd>{group.execution_mode === 'host' ? '宿主机' : 'Docker'}</dd>
+            </>
+          )}
+          {activeMemory && (
+            <>
+              <dt>工作区记忆</dt>
+              <dd>
+                {activeMemory.activeCount} 条活跃 · r
+                {activeMemory.storeRevision}
+              </dd>
+            </>
+          )}
+          {connectedChannels.length > 0 && (
+            <>
+              <dt>已连接</dt>
+              <dd>{connectedChannels.join('、')}</dd>
+            </>
+          )}
+        </dl>
+      </div>
+      <div className="conversation-detail-actions">
+        {!desktopNavigation && (
+          <RouterLink
+            to={'/memory?workspace=' + encodeURIComponent(groupJid)}
+            onClick={() => setDetailsOpen(false)}
+          >
+            <BookOpen size={16} />
+            记忆库
+          </RouterLink>
+        )}
+        {group.agent_profile_id && (
+          <RouterLink
+            to={
+              '/agent-profiles?agent=' +
+              encodeURIComponent(group.agent_profile_id)
+            }
+            onClick={() => setDetailsOpen(false)}
+          >
+            <Bot size={16} />
+            Dot 配置
+          </RouterLink>
+        )}
+        {canModifyWorkspaceConfig && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setDetailsOpen(false);
+                setShowInteractionModeDialog(true);
+              }}
+            >
+              <Settings2 size={16} />
+              工作区设置
+            </button>
+            <button
+              type="button"
+              title="管理工作区群聊绑定"
+              aria-label="管理工作区群聊绑定"
+              onClick={() => {
+                setDetailsOpen(false);
+                setBindingAgentId(WORKSPACE_BINDING);
+              }}
+            >
+              <Link size={16} />
+              渠道绑定
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div
       ref={containerRef}
@@ -1178,18 +1304,20 @@ export function ChatView({
           )}
           {headerLeft}
           {!activeAgentTab && group.agent_profile_id && (
-            <BotIdentityAvatar
-              bot={{
-                profile_id: group.agent_profile_id,
-                name: agentProfileLabel,
-                avatar_url: group.agent_profile_avatar_url,
-                avatar_emoji: group.agent_profile_avatar_emoji,
-                avatar_color: group.agent_profile_avatar_color,
-                avatar_shape: group.agent_profile_avatar_shape,
-              }}
-              size="sm"
-              state={mainAvatarState}
-            />
+            <div className="hidden min-[360px]:block shrink-0">
+              <BotIdentityAvatar
+                bot={{
+                  profile_id: group.agent_profile_id,
+                  name: agentProfileLabel,
+                  avatar_url: group.agent_profile_avatar_url,
+                  avatar_emoji: group.agent_profile_avatar_emoji,
+                  avatar_color: group.agent_profile_avatar_color,
+                  avatar_shape: group.agent_profile_avatar_shape,
+                }}
+                size="sm"
+                state={mainAvatarState}
+              />
+            </div>
           )}
           <div className="flex-1 min-w-0">
             <h2 className="font-semibold text-foreground text-[15px] truncate">
@@ -1212,128 +1340,47 @@ export function ChatView({
                 agentProfileLabel
               )}
             </h2>
-            <div className="product-conversation-meta">
-              {activeMemory && (
-                <span className="hidden md:inline">
-                  工作区记忆 r{activeMemory.storeRevision}（
-                  {activeMemory.activeCount} 条活跃）
-                </span>
-              )}
-              {group.execution_mode && (
-                <span className="hidden lg:inline">
-                  {group.execution_mode === 'host' ? 'Host' : 'Docker'}
-                </span>
-              )}
-              <details className="chat-technical-summary">
-                <summary>对话与能力详情</summary>
-                <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                  <span className="truncate">{contextSummary}</span>
-                  {group.execution_mode && (
-                    <>
-                      <span className="hidden shrink-0 text-muted-foreground/40 sm:inline">
-                        ·
-                      </span>
-                      <span
-                        className={`hidden shrink-0 items-center rounded-full border px-2.5 py-0.5 text-[10px] font-medium sm:inline-flex ${group.execution_mode === 'host' ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800' : 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/30 dark:text-sky-300 dark:border-sky-800'}`}
-                      >
-                        {group.execution_mode === 'host' ? '宿主机' : 'Docker'}
-                      </span>
-                    </>
-                  )}
-                  <span className="shrink-0 text-muted-foreground/40">·</span>
-                  <span
-                    className={cn(
-                      'inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-medium',
-                      interactionMode === 'proactive'
-                        ? 'border-primary/30 bg-primary/5 text-primary'
-                        : 'border-border bg-muted/50 text-muted-foreground',
-                    )}
-                    title={
-                      interactionMode === 'proactive'
-                        ? '主动模式：由智能体决定何时发送 0～多条独立消息'
-                        : 'Assistant 模式：框架在任务完成后交付一条主回复'
-                    }
-                    aria-label={
-                      interactionMode === 'proactive'
-                        ? '当前为主动模式'
-                        : '当前为 Assistant 模式'
-                    }
-                  >
-                    {interactionMode === 'proactive' ? '主动' : 'Assistant'}
-                  </span>
-                  {isOwnHome &&
-                    imStatus &&
-                    Object.entries(imStatus).some(([, v]) => v) && (
-                      <>
-                        <span className="shrink-0 text-muted-foreground/40">
-                          ·
-                        </span>
-                        {Object.entries(imStatus)
-                          .filter(([, connected]) => connected)
-                          .map(([channel]) => (
-                            <span
-                              key={channel}
-                              // `body { word-break: break-word }` drops the
-                              // min-content floor to a single character, so an
-                              // unguarded badge collapses into a vertical column on
-                              // narrow headers instead of keeping its label intact.
-                              className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap"
-                            >
-                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
-                              {CHANNEL_LABEL[channel] ?? channel}
-                            </span>
-                          ))}
-                      </>
-                    )}
-                  <RouterLink
-                    to={'/memory?workspace=' + encodeURIComponent(groupJid)}
-                    className="product-header-action inline-flex md:hidden"
-                  >
-                    记忆库
-                  </RouterLink>
-                  {group.agent_profile_id && (
-                    <RouterLink
-                      to={
-                        '/agent-profiles?agent=' +
-                        encodeURIComponent(group.agent_profile_id)
-                      }
-                      className="product-header-action"
-                    >
-                      Dot 配置
-                    </RouterLink>
-                  )}
-                  {canModifyWorkspaceConfig && (
-                    <button
-                      type="button"
-                      onClick={() => setShowInteractionModeDialog(true)}
-                      className="inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-lg text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-9 sm:w-auto sm:px-2.5"
-                      title="工作区设置"
-                      aria-label="工作区设置"
-                    >
-                      <Settings2 className="h-4 w-4" />
-                      <span className="hidden xl:inline">工作区设置</span>
-                    </button>
-                  )}
-                  {canModifyWorkspaceConfig && (
-                    <button
-                      type="button"
-                      onClick={() => setBindingAgentId(WORKSPACE_BINDING)}
-                      className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
-                      title="管理工作区群聊绑定"
-                      aria-label="管理工作区群聊绑定"
-                    >
-                      <Link className="h-4 w-4" />
-                      <span className="hidden sm:inline">渠道绑定</span>
-                    </button>
-                  )}
-                </div>
-              </details>
-            </div>
           </div>
+          {desktopNavigation ? (
+            <Popover open={detailsOpen} onOpenChange={setDetailsOpen}>
+              <PopoverTrigger asChild>{detailsButton}</PopoverTrigger>
+              <PopoverContent
+                align="end"
+                aria-label="对话与能力详情"
+                className="max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
+              >
+                {conversationDetails}
+              </PopoverContent>
+            </Popover>
+          ) : (
+            <Sheet open={detailsOpen} onOpenChange={setDetailsOpen}>
+              <SheetTrigger asChild>{detailsButton}</SheetTrigger>
+              <SheetContent
+                side="bottom"
+                showCloseButton={false}
+                className="max-h-[85dvh] overflow-y-auto rounded-t-2xl px-4 pb-[max(16px,env(safe-area-inset-bottom))]"
+              >
+                <SheetHeader className="flex-row items-center justify-between px-2 py-2">
+                  <SheetTitle>对话与能力详情</SheetTitle>
+                  <SheetDescription className="sr-only">
+                    查看当前对话的运行方式与可用设置。
+                  </SheetDescription>
+                  <SheetClose
+                    className="product-icon-action"
+                    aria-label="关闭详情"
+                  >
+                    <X size={18} />
+                  </SheetClose>
+                </SheetHeader>
+                {conversationDetails}
+              </SheetContent>
+            </Sheet>
+          )}
           {(!navigation || desktopNavigation) && (
             <button
               className="product-icon-action"
               aria-label="对话列表"
+              title="对话列表"
               onClick={() =>
                 setSearchParams(
                   (previous) => {
@@ -1345,7 +1392,7 @@ export function ChatView({
                 )
               }
             >
-              <ChevronDown size={18} />
+              <History size={18} />
             </button>
           )}
           {currentContextWaiting && (
@@ -1417,26 +1464,31 @@ export function ChatView({
                   agentAvatarColor={group?.agent_profile_avatar_color}
                   agentAvatarShape={group?.agent_profile_avatar_shape}
                   interactionMode={interactionMode}
-                  onSend={(content) => {
-                    handleActiveAgentSend(content);
-                  }}
+                  onSelectPrompt={(prompt) =>
+                    composer.current?.appendPrompt(prompt)
+                  }
                 />
-                {activeAgent?.runtime_kind === 'pi-durable' && (
-                  <DurableInlineStatus
-                    key={activeAgentTab}
-                    jid={groupJid}
-                    sessionId={activeAgentTab}
-                    dotName={agentProfileLabel}
-                    onContinue={() => {
-                      void handleActiveAgentSend('继续');
-                    }}
-                    onRetry={() => {
-                      void handleActiveAgentSend('重试');
-                    }}
-                  />
-                )}
-                <ConversationDock>
+                <ConversationDock
+                  work={
+                    activeAgent?.runtime_kind === 'pi-durable' && (
+                      <DurableInlineStatus
+                        key={activeAgentTab}
+                        jid={groupJid}
+                        sessionId={activeAgentTab}
+                        dotName={agentProfileLabel}
+                        onContinue={() => {
+                          void handleActiveAgentSend('继续');
+                        }}
+                        onRetry={() => {
+                          void handleActiveAgentSend('重试');
+                        }}
+                      />
+                    )
+                  }
+                >
                   <MessageInput
+                    ref={composer}
+                    agentId={activeAgentTab}
                     onSend={handleActiveAgentSend}
                     groupJid={groupJid}
                     contextLabel={currentContextName}
@@ -1489,11 +1541,15 @@ export function ChatView({
                   agentAvatarColor={group?.agent_profile_avatar_color}
                   agentAvatarShape={group?.agent_profile_avatar_shape}
                   interactionMode={interactionMode}
-                  onSend={(content) => handleSend(content)}
+                  onSelectPrompt={(prompt) =>
+                    composer.current?.appendPrompt(prompt)
+                  }
                 />
-                <MainComputerApprovals key={groupJid} jid={groupJid} />
-                <ConversationDock>
+                <ConversationDock
+                  work={<MainComputerApprovals key={groupJid} jid={groupJid} />}
+                >
                   <MessageInput
+                    ref={composer}
                     onSend={handleSend}
                     groupJid={groupJid}
                     isRunning={currentContextWaiting}

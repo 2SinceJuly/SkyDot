@@ -15,19 +15,30 @@ export async function apiFetch<T>(
   const requestPath = /^https?:\/\//i.test(path)
     ? path
     : withBasePath(path.startsWith('/') ? path : `/${path}`);
-  const { timeoutMs: customTimeout, ...fetchOptions } = options ?? {};
+  const {
+    timeoutMs: customTimeout,
+    signal: caller,
+    ...fetchOptions
+  } = options ?? {};
+  if (caller?.aborted) throw caller.reason;
   const controller = new AbortController();
   const isFormData = fetchOptions.body instanceof FormData;
   const timeoutMs =
     customTimeout ?? (isFormData ? 120_000 : REQUEST_TIMEOUT_MS);
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   // FormData 时不设 Content-Type，让浏览器自动加 multipart boundary
   const headers = isFormData
     ? (fetchOptions.headers ?? {})
     : { 'Content-Type': 'application/json', ...fetchOptions.headers };
 
+  const route = stripBasePath(requestPath.split(/[?#]/, 1)[0]);
+  const handlesAuth = route === '/api/auth/me' || route === '/api/auth/login';
+  const changingPassword = route === '/api/auth/password';
+  const cancel = () => controller.abort(caller?.reason);
+  caller?.addEventListener('abort', cancel, { once: true });
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
+  let body: Record<string, unknown> = {};
   try {
     res = await fetch(requestPath, {
       credentials: 'include',
@@ -35,16 +46,32 @@ export async function apiFetch<T>(
       headers,
       signal: controller.signal,
     });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    // fetch resolves on headers. Keep the deadline until the body is consumed.
+    if (res.status === 204) return undefined as T;
+    if (res.ok) return await res.json();
+    if (res.status !== 401 || handlesAuth || changingPassword) {
+      const detail = await res.json().catch((error) => {
+        if (controller.signal.aborted) throw error;
+        return null;
+      });
+      if (detail && typeof detail === 'object') body = detail;
+    }
+  } catch {
+    if (caller?.aborted) throw caller.reason;
+    if (controller.signal.aborted) {
       throw { status: 408, message: 'Request timeout' } as ApiError;
     }
     throw { status: 0, message: 'Network error' } as ApiError;
   } finally {
     clearTimeout(timeout);
+    caller?.removeEventListener('abort', cancel);
   }
 
-  if (res.status === 401) {
+  const incorrectPassword =
+    res.status === 401 &&
+    changingPassword &&
+    body.code === 'CURRENT_PASSWORD_INCORRECT';
+  if (res.status === 401 && !handlesAuth && !incorrectPassword) {
     // Avoid redirect loop if already on the login page
     const currentPath = stripBasePath(window.location.pathname);
     if (!currentPath.startsWith('/login')) {
@@ -52,22 +79,19 @@ export async function apiFetch<T>(
     }
     throw new Error('Unauthorized');
   }
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    if (res.status === 403 && body.code === 'PASSWORD_CHANGE_REQUIRED') {
-      const currentPath = stripBasePath(window.location.pathname);
-      if (!currentPath.startsWith('/settings')) {
-        replaceInApp('/settings');
-      }
+  if (res.status === 403 && body.code === 'PASSWORD_CHANGE_REQUIRED') {
+    const currentPath = stripBasePath(window.location.pathname);
+    if (!currentPath.startsWith('/settings')) {
+      replaceInApp('/settings');
     }
-    throw {
-      status: res.status,
-      message: body.error || res.statusText,
-      body,
-    } as ApiError;
   }
-  if (res.status === 204) return undefined as T;
-  return res.json();
+  const message =
+    typeof body.error === 'string' && body.error ? body.error : res.statusText;
+  throw {
+    status: res.status,
+    message: incorrectPassword ? '当前密码不正确' : message,
+    body,
+  } satisfies ApiError;
 }
 
 /**

@@ -37,6 +37,7 @@
     <script>
       window.__authPrewarm = fetch('%BASE_URL%api/auth/me', {
         credentials: 'include',
+        signal: AbortSignal.timeout?.(8000),
         headers: { 'Content-Type': 'application/json' },
       }).catch(function () {
         return null;
@@ -49,24 +50,17 @@
     <script>
       (function () {
         var d = document.documentElement,
-          s =
-            localStorage.getItem('skydot-theme') ||
-            localStorage.getItem('skydot-theme');
+          s = localStorage.getItem('skydot-theme');
         if (
           s === 'dark' ||
           (s === 'system' &&
             window.matchMedia('(prefers-color-scheme: dark)').matches)
         )
           d.classList.add('dark');
-        var c =
-          localStorage.getItem('skydot-color-scheme') ||
-          localStorage.getItem('skydot-color-scheme');
-        if (c === 'orange') d.classList.add('theme-orange');
-        if (c === 'neutral') d.classList.add('theme-neutral');
-        if (
-          (localStorage.getItem('skydot-font-style') ||
-            localStorage.getItem('skydot-font-style')) === 'anthropic'
-        )
+        var c = localStorage.getItem('skydot-color-scheme');
+        if (['mint', 'parchment', 'orange', 'neutral'].includes(c))
+          d.classList.add('theme-' + c);
+        if (localStorage.getItem('skydot-font-style') === 'anthropic')
           d.classList.add('font-anthropic');
       })();
     </script>

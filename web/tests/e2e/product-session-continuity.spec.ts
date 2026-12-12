@@ -9,6 +9,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { expectSessionStatus } from './session-work-helpers';
 import { expect, test } from '@playwright/test';
 
 test('two independent logins reconcile a Durable product Session and observe detached execution (HTTP provider simulated)', async ({
@@ -16,9 +17,7 @@ test('two independent logins reconcile a Durable product Session and observe det
 }) => {
   test.setTimeout(90_000);
   const repository = fileURLToPath(new URL('../../../', import.meta.url));
-  const root = fs.mkdtempSync(
-    path.join(os.tmpdir(), 'skydot-pocket-product-'),
-  );
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skydot-pocket-product-'));
   const reservation = net.createServer();
   reservation.listen(0, '127.0.0.1');
   await once(reservation, 'listening');
@@ -271,7 +270,7 @@ test('two independent logins reconcile a Durable product Session and observe det
     }
     await mobile.setOffline(true);
     await expect(
-      phone.getByText('连接已断开，服务端任务不会因此停止', { exact: true }),
+      phone.getByRole('status').filter({ hasText: '网络已断开' }),
     ).toBeVisible();
     seed(selected, 'POCKET_SHARED_AFTER_OFFLINE');
     await mobile.setOffline(false);
@@ -296,7 +295,7 @@ test('two independent logins reconcile a Durable product Session and observe det
     await computer.getByPlaceholder('输入消息...').press('Enter');
     await expect.poll(() => modelRequests).toBe(1);
     for (const page of [computer, phone]) {
-      await expect(page.getByLabel('持久执行状态')).toContainText('正在执行');
+      await expectSessionStatus(page, '正在执行');
     }
     await expect(
       phone.getByText('Read fixture.txt and report.', { exact: true }),
@@ -359,9 +358,7 @@ test('two independent logins reconcile a Durable product Session and observe det
       .getByRole('button', { name: '取消此输入', exact: true })
       .click();
     for (const page of [computer, phone])
-      await expect(page.getByLabel('持久执行状态')).toContainText(
-        '已排队 0 条',
-      );
+      await expectSessionStatus(page, '已排队 0 条');
     await phone.unroute('**/controls');
     await expect(
       phone.getByRole('button', { name: '中止当前执行', exact: true }),
@@ -371,12 +368,20 @@ test('two independent logins reconcile a Durable product Session and observe det
     await expect(
       phone.getByText('DURABLE_BROWSER_RESULT', { exact: true }),
     ).toHaveCount(1);
-    await expect(phone.getByLabel('持久执行状态')).toContainText('暂未运行');
+    await expectSessionStatus(phone, '暂未运行');
     const snapshot = await phone.request.get(
       `${origin}/api/groups/${encodeURIComponent(jid)}/sessions/${selected}/runtime`,
     );
     expect(snapshot.status()).toBe(200);
-    expect((await snapshot.json()).runtime.runtime_kind).toBe('pi-durable');
+    const settled = await snapshot.json();
+    expect(settled.runtime.runtime_kind).toBe('pi-durable');
+    expect(settled.executionState).toBe('idle');
+    expect(settled.failure).toBeNull();
+    expect(settled.inputs.at(-1)).toMatchObject({
+      disposition: 'cancelled',
+      failure: null,
+    });
+    await expect(phone.locator('[data-durable-failure]')).toHaveCount(0);
     await expect
       .poll(() =>
         phone.evaluate(
@@ -410,7 +415,14 @@ test('two independent logins reconcile a Durable product Session and observe det
     await computer
       .getByRole('button', { name: '停止当前运行', exact: true })
       .click();
-    await expect(phone.getByLabel('持久执行状态')).toContainText('暂未运行');
+    await expectSessionStatus(phone, '已停止');
+    const stoppedSnapshot = await phone.request.get(
+      `${origin}/api/groups/${encodeURIComponent(jid)}/sessions/${abortSession}/runtime`,
+    );
+    expect(await stoppedSnapshot.json()).toMatchObject({
+      live: { busy: false },
+      failure: { kind: 'aborted' },
+    });
     releaseHeldGeneration();
     await computer.reload();
     await computer
@@ -535,7 +547,7 @@ test('two independent logins reconcile a Durable product Session and observe det
     expect(await exited).toEqual([null, 'SIGKILL']);
     server = undefined;
     await expect(
-      phone.getByText('连接已断开，服务端任务不会因此停止', { exact: true }),
+      phone.getByRole('status').filter({ hasText: '正在连接服务端' }),
     ).toBeVisible();
     // Disposable lease-clock injection exercises the normal takeover path
     // immediately. It does not turn a fresh prompt into checkpoint recovery.

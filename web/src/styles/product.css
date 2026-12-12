@@ -89,7 +89,7 @@ html:root.theme-neutral {
   --text-primary: var(--fg);
   --text-secondary: var(--muted);
   /* Meta is decorative/large-label gray; small text must pass 4.5:1. */
-  --text-tertiary: var(--meta);
+  --text-tertiary: #696a70;
   --action: var(--accent);
   --action-hover: var(--accent-hover);
   --action-foreground: var(--accent-on);
@@ -214,12 +214,12 @@ html:root.theme-mint:not(.dark) {
   --border: #e1eee9;
   --border-strong: #d1e4dd;
   --border-soft: #eef6f3;
-  --accent: #4fa98f;
-  --accent-hover: #3f8f78;
+  --accent: var(--brand-700);
+  --accent-hover: var(--fg-strong);
   --accent-active: #267861;
   --accent-soft: #e6f5f0;
   --accent-on: #ffffff;
-  --text-tertiary: #6b7d72;
+  --text-tertiary: var(--muted);
   --sidebar-background: #f9fbf9;
   --sidebar-accent: #eef6f3;
   --inline-code-bg: #e1eee9;
@@ -246,12 +246,12 @@ html:root.theme-parchment:not(.dark) {
   --border: #e5e1d9;
   --border-strong: #d4cfc6;
   --border-soft: #ede9e2;
-  --accent: #c96442;
-  --accent-hover: #b24e32;
+  --accent: var(--brand-600);
+  --accent-hover: var(--brand-700);
   --accent-active: #a9432a;
   --accent-soft: #fff9f4;
   --accent-on: #ffffff;
-  --text-tertiary: #7d776c;
+  --text-tertiary: var(--meta);
   --sidebar-background: #fbfbfa;
   --sidebar-accent: #f5f4f1;
   --inline-code-bg: #ede9e2;
@@ -717,9 +717,10 @@ body {
   overflow: auto;
   border-left: 1px solid var(--border-subtle);
   background: var(--surface);
-  padding: 20px;
+  padding: 0 20px 20px;
 }
 .product-context-heading {
+  padding-top: 20px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1097,7 +1098,7 @@ body {
     grid-template-columns: minmax(0, 1fr);
   }
   .work-goal-detail {
-    padding-inline: 4px;
+    padding-inline: 16px;
   }
 }
 .scheduled-work-row {
@@ -1256,7 +1257,23 @@ body {
     var(--composer-height) + var(--dock-gap) + var(--dock-keyboard) + 24px
   );
 }
+.conversation-dock:has(> .conversation-work:not(:empty)) {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - var(--dock-gap) - var(--dock-keyboard));
+}
+.conversation-work {
+  max-height: 45dvh;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+}
+.conversation-work:empty {
+  display: none;
+}
 .conversation-dock [data-message-input] {
+  flex-shrink: 0;
   padding: 0;
   background: transparent;
   border: 0;
@@ -1284,24 +1301,6 @@ body {
   z-index: 30;
   box-shadow: var(--elev-raised);
 }
-.chat-technical-summary {
-  font-size: 12px;
-  color: var(--text-tertiary);
-}
-.chat-technical-summary summary {
-  cursor: pointer;
-}
-.chat-technical-summary[open] > div {
-  position: absolute;
-  z-index: 25;
-  left: 16px;
-  right: 16px;
-  padding: 16px;
-  background: var(--surface-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-control);
-  flex-wrap: wrap;
-}
 @media (max-width: 767px) {
   .conversation-canvas,
   .group-conversation {
@@ -1310,9 +1309,6 @@ body {
   }
   .conversation-dock {
     width: calc(100% - 20px);
-  }
-  .private-conversation > div > div:first-child {
-    padding-inline: 12px;
   }
 }
 
@@ -1325,7 +1321,7 @@ body {
   }
 }
 @media (pointer: coarse) {
-  .private-conversation > div > div:first-child button,
+  .product-conversation-header button,
   .conversation-dock button[aria-label='发送消息'],
   .conversation-dock button[aria-label='停止当前运行'],
   .conversation-dock button[aria-label='添加文件'],
@@ -1334,7 +1330,7 @@ body {
     min-width: 44px;
     min-height: 44px;
   }
-  .private-conversation > div > div:first-child {
+  .product-conversation-header {
     gap: 6px;
   }
 }
@@ -1442,26 +1438,36 @@ body {
 }
 
 /* Authentication is part of the product, using the same tokens in both themes. */
-.landing-page h1 {
-  font-family: var(--font-display);
+.landing-page {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow-y: auto;
+  padding-bottom: env(safe-area-inset-bottom);
 }
-.landing-badge {
-  display: inline-flex;
+.landing-main {
+  flex: 1 0 auto;
+  width: min(100%, 1040px);
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 360px);
+  gap: 48px;
   align-items: center;
-  gap: 8px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.landing-emphasis {
-  color: var(--accent);
+  padding: 32px;
 }
 .landing-auth-surface {
-  padding: 32px;
-  border-radius: var(--radius-surface);
-  corner-shape: squircle;
-  background: var(--surface-elevated);
-  border: 1px solid var(--border-soft);
-  box-shadow: var(--elev-raised);
+  width: 100%;
+  max-width: 360px;
+  margin-inline: auto;
+}
+@media (max-width: 767px) {
+  .landing-main {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 24px;
+  }
+  .landing-intro {
+    display: none;
+  }
 }
 
 /* Single and group messages share the same conversational rhythm. */
@@ -1852,17 +1858,32 @@ html.dark [data-slot='select-trigger'][data-state='open'] {
   }
 }
 
-.product-conversation-meta {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  color: var(--text-tertiary);
-  font-size: 12px;
-  white-space: nowrap;
+@media (max-width: 359px) {
+  /* Reserve room for the Dot name without reducing the touch targets. */
+  .product-conversation-header {
+    padding-inline: 8px;
+    gap: 0;
+  }
 }
 
-.product-conversation-meta .chat-technical-summary {
+.conversation-detail-actions {
+  display: grid;
+  padding-top: 4px;
+}
+
+.conversation-detail-actions > :is(a, button) {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 12px;
+  border-radius: var(--radius-control);
   color: var(--text-secondary);
+}
+
+.conversation-detail-actions > :is(a, button):hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
 }
 
 .product-team-directory {

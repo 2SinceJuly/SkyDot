@@ -21,9 +21,9 @@ import {
   ChevronDown,
   AlertTriangle,
   Code2,
-  Zap,
+  ListChecks,
   BookOpen,
-  Wrench,
+  NotebookPen,
 } from 'lucide-react';
 import { useDisplayMode } from '../../hooks/useDisplayMode';
 import { resolveSystemMessage } from '../../lib/system-message-registry';
@@ -63,8 +63,7 @@ interface MessageListProps {
   agentAvatarColor?: string | null;
   agentAvatarShape?: string | null;
   interactionMode?: InteractionMode;
-  /** Callback to send a message (used for quick prompts in empty state) */
-  onSend?: (content: string) => void;
+  onSelectPrompt?: (content: string) => void;
 }
 
 type FlatItem =
@@ -83,10 +82,26 @@ const DATE_LABEL_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
 });
 
 const quickPrompts = [
-  { icon: Code2, title: '分析代码', desc: '帮我阅读和分析一段代码的逻辑' },
-  { icon: Zap, title: '自动化脚本', desc: '编写一个自动化处理任务的脚本' },
-  { icon: BookOpen, title: '技术概念', desc: '用简单的语言解释一个技术概念' },
-  { icon: Wrench, title: '调试问题', desc: '帮我定位和修复一个 Bug' },
+  {
+    icon: NotebookPen,
+    title: '整理笔记',
+    desc: '帮我整理笔记，列出结论、待办和未决问题。',
+  },
+  {
+    icon: ListChecks,
+    title: '制定计划',
+    desc: '先问我目标和截止时间，再帮我拆解步骤。',
+  },
+  {
+    icon: BookOpen,
+    title: '学习新知识',
+    desc: '请举例解释下面的概念，再出一道练习题。',
+  },
+  {
+    icon: Code2,
+    title: '分析代码',
+    desc: '请说明这段代码的作用，找出容易出错的地方。',
+  },
 ];
 
 export function MessageList({
@@ -107,7 +122,7 @@ export function MessageList({
   agentAvatarColor,
   agentAvatarShape,
   interactionMode = 'assistant',
-  onSend,
+  onSelectPrompt,
 }: MessageListProps) {
   const { mode: displayMode } = useDisplayMode();
   const thinkingCache = useChatStore((s) => s.thinkingCache ?? {});
@@ -729,6 +744,7 @@ export function MessageList({
                         avatar_url: agentAvatarUrl,
                         avatar_emoji: agentAvatarEmoji,
                         avatar_color: agentAvatarColor,
+                        avatar_shape: agentAvatarShape,
                       }}
                       size="lg"
                       state={agentAvatarState}
@@ -744,30 +760,34 @@ export function MessageList({
                     />
                   )}
                   <div className="min-w-0 flex-1">
-                    <h2 className="text-xl font-medium leading-7 text-foreground">
+                    <h2 className="text-balance text-xl font-medium leading-7 text-foreground">
                       {agentId
                         ? contextLabel || '继续对话'
                         : '今天需要我帮你处理什么？'}
                     </h2>
                     <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">
                       {agentId && contextLabel
-                        ? `“${contextLabel}”使用独立上下文。直接输入你的问题。`
-                        : `我是 ${agentIdentity.name}。从下方交代一项工作。`}
+                        ? `这是独立对话「${contextLabel}」。`
+                        : `我是 ${agentIdentity.name}。你可以直接提问，也可以发来文件一起看。`}
                     </p>
                   </div>
                 </div>
 
-                {onSend && (
+                {onSelectPrompt && (
                   <details className="mt-5 text-sm text-muted-foreground">
-                    <summary className="cursor-pointer min-h-11">
+                    <summary className="w-fit cursor-pointer min-h-11 leading-[44px] hover:text-foreground">
                       试试这些话题
                     </summary>
-                    <div className="grid gap-2.5 sm:grid-cols-2">
+                    <p className="mb-2 text-xs">
+                      选择话题后可在输入框中修改，确认后再发送。
+                    </p>
+                    <div className="grid items-start gap-1 sm:grid-cols-2">
                       {quickPrompts.map((prompt) => (
                         <button
                           key={prompt.title}
-                          onClick={() => onSend(prompt.desc)}
-                          className="group min-h-[72px] rounded-lg border border-border/70 bg-background/70 px-3.5 py-3 text-left transition-colors hover:border-border hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.99] cursor-pointer"
+                          type="button"
+                          onClick={() => onSelectPrompt(prompt.desc)}
+                          className="group min-h-11 rounded-lg px-3 py-2.5 text-left hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
                         >
                           <div className="flex items-start gap-3">
                             <prompt.icon

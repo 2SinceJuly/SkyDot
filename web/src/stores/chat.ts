@@ -518,6 +518,7 @@ interface ChatState {
   ) => Promise<boolean>;
   unbindWorkspaceImGroup: (jid: string, imJid: string) => Promise<boolean>;
   // Draft persistence across route navigation
+  draftOwner?: string;
   drafts: Record<string, string>;
   saveDraft: (jid: string, text: string) => void;
   clearDraft: (jid: string) => void;
@@ -1627,6 +1628,25 @@ function applyStreamEvent(
   }
 }
 
+function pruneWorkspaceDrafts(
+  drafts: ChatState['drafts'],
+  jid: string,
+  remaining?: AgentInfo[],
+) {
+  const next = { ...drafts };
+  if (!remaining) delete next[jid];
+  const prefix = `${jid}#agent:`;
+  for (const key of Object.keys(next)) {
+    if (
+      key.startsWith(prefix) &&
+      !remaining?.some((agent) => agent.id === key.slice(prefix.length))
+    ) {
+      delete next[key];
+    }
+  }
+  return next;
+}
+
 export const useChatStore = create<ChatState>((set, get) => ({
   groups: {},
   adminHostOnlyMode: false,
@@ -2238,8 +2258,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
 
         // Reset UI-scoped state tied to this workspace jid.
-        const nextDrafts = { ...s.drafts };
-        delete nextDrafts[jid];
+        const nextDrafts = pruneWorkspaceDrafts(s.drafts, jid);
         const nextActiveAgentTab = { ...s.activeAgentTab };
         delete nextActiveAgentTab[jid];
 
@@ -2480,6 +2499,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
 
         return {
+          drafts: pruneWorkspaceDrafts(s.drafts, jid),
           groups: nextGroups,
           messages: nextMessages,
           waiting: nextWaiting,
@@ -3422,7 +3442,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
         delete nextAgentWaiting[agentId];
         const nextAgentHasMore = { ...s.agentHasMore };
         delete nextAgentHasMore[agentId];
+        const nextDrafts = { ...s.drafts };
+        delete nextDrafts[`${chatJid}#agent:${agentId}`];
         return {
+          drafts: nextDrafts,
           agents: { ...s.agents, [chatJid]: filtered },
           agentStreaming: nextAgentStreaming,
           activeAgentTab: nextActiveTab,
@@ -3601,9 +3624,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // Apply saved conversation order from localStorage (only to conversations)
         let orderedAgents = visibleAgents;
         try {
-          const savedOrder = localStorage.getItem(
-            `skydot-agent-order-${jid}`,
-          );
+          const savedOrder = localStorage.getItem(`skydot-agent-order-${jid}`);
           if (savedOrder) {
             const ids: string[] = JSON.parse(savedOrder);
             const conversations = visibleAgents.filter(
@@ -3619,6 +3640,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
 
         return {
+          drafts: pruneWorkspaceDrafts(s.drafts, jid, orderedAgents),
           agents: { ...s.agents, [jid]: orderedAgents },
           sdkTasks: nextSdkTasks,
           sdkTaskAliases: nextSdkTaskAliases,
@@ -3662,7 +3684,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
           s.sdkTaskAliases,
           agentId,
         );
+        const nextDrafts = { ...s.drafts };
+        delete nextDrafts[`${jid}#agent:${agentId}`];
         return {
+          drafts: nextDrafts,
           agents: { ...s.agents, [jid]: updated },
           agentMessages: nextAgentMessages,
           agentStreaming: nextAgentStreaming,
@@ -4468,7 +4493,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   saveDraft: (jid, text) => {
+    const draftOwner = useAuthStore.getState().user?.id;
     set((s) => {
+      if (s.draftOwner !== draftOwner) {
+        return { draftOwner, drafts: text ? { [jid]: text } : {} };
+      }
       if (text) {
         if (s.drafts[jid] === text) return s;
         return { drafts: { ...s.drafts, [jid]: text } };

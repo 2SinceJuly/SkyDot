@@ -109,6 +109,20 @@ test('Chief opens the authorized existing conversation; one rail and a measured 
             expect(target.width).toBeGreaterThanOrEqual(44);
             expect(target.height).toBeGreaterThanOrEqual(44);
           }
+        const summary = page.getByRole('button', { name: '对话与能力详情' });
+        await summary.focus();
+        await page.keyboard.press('Enter');
+        const panel = page.getByRole('dialog', { name: '对话与能力详情' });
+        await expect(panel).toBeVisible();
+        await expect(
+          panel.getByRole('link', { name: 'Dot 配置' }),
+        ).toBeVisible();
+        await expect(
+          panel.getByRole('button', { name: '工作区设置' }),
+        ).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(panel).toBeHidden();
+        await expect(summary).toBeFocused();
         const initial = await geometry(page);
         expect(initial.canvasBottom - initial.bottom).toBeGreaterThanOrEqual(7);
         expect(initial.canvasBottom - initial.bottom).toBeLessThanOrEqual(16);

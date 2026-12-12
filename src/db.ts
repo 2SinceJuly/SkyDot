@@ -103,7 +103,12 @@ import {
   createProductRuntimeSchema,
   registerProductRuntime,
   type RuntimeSelection,
+  type ProductInput,
 } from './personal-agent/product-runtime-store.js';
+import {
+  GOAL_STEP_SENDER,
+  goalStepChatText,
+} from './personal-agent/goal-context.js';
 import {
   bindApprovalDatabase,
   createApprovalSchema,
@@ -11819,6 +11824,46 @@ export function unpinGroup(userId: string, jid: string): void {
 
 // --- Web API accessors ---
 
+/** Only look up candidate receipts, in one batch. Raw message and input
+ * accessors remain unchanged for execution, recovery and delivery. */
+function projectGoalChatRows<
+  T extends {
+    id: string;
+    chat_jid: string;
+    content: string;
+    sender_name: string;
+  },
+>(rows: T[]): T[] {
+  const ids = rows
+    .filter(
+      (row) =>
+        row.chat_jid.includes('#agent:') &&
+        row.sender_name === GOAL_STEP_SENDER,
+    )
+    .map((row) => row.id);
+  if (!ids.length) return rows;
+  const inputs = db
+    .prepare(
+      `SELECT i.id, i.request_id, i.session_id, i.payload
+      FROM product_session_inputs i
+      JOIN product_session_runtimes r ON r.session_id=i.session_id
+      WHERE i.id IN (${ids.map(() => '?').join(',')}) AND r.goal_id IS NOT NULL AND i.request_id GLOB 'goal-run:*'`,
+    )
+    .all(...ids) as Pick<
+    ProductInput,
+    'id' | 'request_id' | 'session_id' | 'payload'
+  >[];
+  const receipts = new Map(inputs.map((input) => [input.id, input]));
+  for (const row of rows) {
+    row.content = goalStepChatText(
+      receipts.get(row.id),
+      row.content,
+      row.chat_jid,
+    );
+  }
+  return rows;
+}
+
 /**
  * Get paginated messages for a chat, cursor-based pagination.
  * Returns messages in descending timestamp order (newest first).
@@ -11853,7 +11898,7 @@ export function getMessagesPage(
     NewMessage & { is_from_me: number }
   >;
 
-  return rows.map((row) => normalizeMessageRow(row));
+  return projectGoalChatRows(rows.map((row) => normalizeMessageRow(row)));
 }
 
 /**
@@ -11877,7 +11922,7 @@ export function getMessagesAfter(
     )
     .all(chatJid, after, limit) as Array<NewMessage & { is_from_me: number }>;
 
-  return rows.map((row) => normalizeMessageRow(row));
+  return projectGoalChatRows(rows.map((row) => normalizeMessageRow(row)));
 }
 
 /**
@@ -11899,8 +11944,8 @@ export function getLatestMessagePreviewPerChat(
   const placeholders = chatJids.map(() => '?').join(',');
   const rows = db
     .prepare(
-      `SELECT chat_jid, content, timestamp FROM (
-         SELECT chat_jid, content, timestamp,
+      `SELECT id, chat_jid, sender_name, content, timestamp FROM (
+         SELECT id, chat_jid, sender_name, content, timestamp,
                 ROW_NUMBER() OVER (
                   PARTITION BY chat_jid ORDER BY timestamp DESC, id DESC
                 ) AS rn
@@ -11909,13 +11954,19 @@ export function getLatestMessagePreviewPerChat(
        ) WHERE rn = 1`,
     )
     .all(...chatJids) as Array<{
+    id: string;
     chat_jid: string;
+    sender_name: string;
     content: unknown;
     timestamp: string;
   }>;
-  for (const row of rows) {
+  const previews = rows.map((row) => ({
+    ...row,
+    content: toUtf8String(row.content),
+  }));
+  for (const row of projectGoalChatRows(previews)) {
     result.set(row.chat_jid, {
-      content: toUtf8String(row.content),
+      content: row.content,
       timestamp: row.timestamp,
     });
   }

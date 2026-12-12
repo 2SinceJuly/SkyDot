@@ -1,4 +1,8 @@
-import { openGroupApproval, closeGroupWork } from './group-work-helpers';
+import {
+  checkGroupReplies,
+  openGroupApproval,
+  closeGroupWork,
+} from './group-work-helpers';
 // Actual product pages + compiled Node/Scheduler + workerd/PiHarness + a
 // separate existing Device CLI reading real finite files. Inference is a fixture.
 import fs from 'node:fs';
@@ -390,9 +394,7 @@ test('Chief product Goal drives Researcher → Developer → exact local grant �
     ]);
     const keyboard = await desktop.newPage();
     await keyboard.goto(f.origin + '/bot-groups/' + base.groupId);
-    await keyboard
-      .getByRole('checkbox', { name: /作为 Bot 任务提交/ })
-      .uncheck();
+    await checkGroupReplies(keyboard, false);
     await keyboard.getByLabel('群聊消息', { exact: true }).fill('@Res');
     await keyboard.getByLabel('群聊消息', { exact: true }).press('Enter');
     await expect(
@@ -405,9 +407,7 @@ test('Chief product Goal drives Researcher → Developer → exact local grant �
       .getByRole('button', { name: '发送群聊消息', exact: true })
       .click();
     await reopened.goto(f.origin + '/#/bot-groups/' + base.groupId);
-    await reopened
-      .getByRole('checkbox', { name: /作为 Bot 任务提交/ })
-      .uncheck();
+    await checkGroupReplies(reopened, false);
     await reopened.getByLabel('群聊消息', { exact: true }).fill('@Dev');
     await reopened
       .getByRole('listbox', { name: '选择提及的 Dot' })

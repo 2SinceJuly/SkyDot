@@ -475,17 +475,28 @@ test('product shell preserves real Bot, Group, Goal and approval views on deskto
         if (!mobile) {
           await page.setViewportSize({ width: 1000, height: 900 });
           const rail = page.getByRole('navigation', { name: '桌面导航' });
-          expect((await rail.boundingBox())!.width).toBe(68);
-          const toggle = page.getByRole('button', {
-            name: '展开侧栏',
+          await expect(rail).toHaveCSS('width', '248px');
+          await rail
+            .getByRole('button', { name: '收起侧栏', exact: true })
+            .click();
+          await expect(rail).toHaveCSS('width', '68px');
+          await rail
+            .getByRole('button', { name: '展开侧栏', exact: true })
+            .click();
+          await expect(rail).toHaveCSS('width', '248px');
+          const browse = rail.getByRole('button', {
+            name: 'Dot 和对话',
             exact: true,
           });
-          await toggle.click();
-          await expect(
-            page.getByRole('dialog', { name: '导航与会话' }),
-          ).toBeVisible();
+          await browse.click();
+          const drawer = page.getByRole('dialog', {
+            name: 'Dot 和对话',
+            exact: true,
+          });
+          await expect(drawer).toBeVisible();
           await page.keyboard.press('Escape');
-          await expect(toggle).toBeFocused();
+          await expect(drawer).toBeHidden();
+          await expect(browse).toBeFocused();
         }
       } finally {
         await context.close();

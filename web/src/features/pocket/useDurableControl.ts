@@ -115,6 +115,10 @@ function readProgress(event: { progress?: unknown }): DurableProgress | null {
     pendingApprovals: Number.isFinite(progress.pendingApprovals)
       ? Number(progress.pendingApprovals)
       : 0,
+    queueDigest:
+      typeof progress.queueDigest === 'string'
+        ? progress.queueDigest
+        : undefined,
     failure: readFailure(progress.failure),
   };
 }
@@ -141,6 +145,10 @@ export function useDurableControl(
     let dirty = false;
     let connectionGeneration = 0;
     let expected: { epoch: string; revision: number } | null = null;
+    let latest: { epoch: string; revision: number } | null = null;
+    let controls = '';
+    const signature = (busy: boolean, pending: number, digest?: string) =>
+      JSON.stringify([busy, pending, digest]);
     setState({
       key,
       snapshot: null,
@@ -159,6 +167,7 @@ export function useDurableControl(
         return inflight;
       }
       inflight = (async () => {
+        let retriedFor: { epoch: string; revision: number } | null = null;
         do {
           dirty = false;
           const ticket = connectionGeneration;
@@ -174,22 +183,40 @@ export function useDurableControl(
               (expected.epoch !== snapshot.epoch ||
                 expected.revision > snapshot.revision)
             ) {
-              dirty = true;
+              // Allow one catch-up per control revision. A newer approval
+              // can arrive while fetching a previous queue change.
+              dirty =
+                retriedFor?.epoch !== expected.epoch ||
+                retriedFor.revision !== expected.revision;
+              if (!dirty) throw new Error('Stale control snapshot');
+              retriedFor = expected;
               continue;
             }
-            if (alive && useAuthStore.getState().user?.id === owner)
-              setState((current) => ({
-                key,
-                snapshot,
-                progress:
-                  current.progress &&
-                  expected &&
-                  expected.revision > snapshot.revision
-                    ? current.progress
-                    : null,
-                error: '',
-                reconnecting: false,
-              }));
+            if (!alive || useAuthStore.getState().user?.id !== owner) return;
+            // Text can advance during this request. Reconcile controls at their
+            // own revision instead of chasing every generated token via HTTP.
+            const preserveProgress =
+              latest?.epoch === snapshot.epoch &&
+              latest.revision > snapshot.revision;
+            if (!preserveProgress) {
+              latest = { epoch: snapshot.epoch, revision: snapshot.revision };
+              controls = signature(
+                !!snapshot.live?.busy,
+                [
+                  ...snapshot.approvals,
+                  ...(snapshot.mcp_approvals ?? []),
+                ].filter((row) => row.state === 'pending').length,
+                snapshot.live?.queueDigest,
+              );
+            }
+            expected = { epoch: snapshot.epoch, revision: snapshot.revision };
+            setState((current) => ({
+              key,
+              snapshot,
+              progress: preserveProgress ? current.progress : null,
+              error: '',
+              reconnecting: false,
+            }));
           } catch {
             if (alive && ticket === connectionGeneration)
               setState((current) => ({
@@ -218,14 +245,13 @@ export function useDurableControl(
         !Number.isSafeInteger(event.revision)
       )
         return;
-      expected =
-        expected && expected.epoch === event.epoch
-          ? {
-              epoch: event.epoch,
-              revision: Math.max(expected.revision, event.revision),
-            }
-          : { epoch: event.epoch, revision: event.revision };
       const progress = readProgress(event);
+      const sameEpoch = latest?.epoch === event.epoch;
+      if (sameEpoch && latest && event.revision <= latest.revision) {
+        if (!progress) visible();
+        return;
+      }
+      latest = { epoch: event.epoch, revision: event.revision };
       if (progress) {
         noteActivity(sessionId, progress);
         if (alive)
@@ -236,19 +262,28 @@ export function useDurableControl(
             progress,
             error: '',
           }));
-        return;
+        // Hints omit approval bodies, queue items and task IDs. Only
+        // structural changes need a fresh authorized control snapshot.
+        const next = signature(
+          progress.busy,
+          progress.pendingApprovals,
+          progress.queueDigest,
+        );
+        if (sameEpoch && next === controls) return;
+        controls = next;
       }
+      expected = latest;
       visible();
     });
     const offConnected = wsManager.on('connected', () => {
       connectionGeneration++;
-      expected = null;
+      expected = latest = null;
       if (alive) setState((current) => ({ ...current, reconnecting: false }));
       visible();
     });
     const offDisconnected = wsManager.on('disconnected', () => {
       connectionGeneration++;
-      expected = null;
+      expected = latest = null;
       if (alive)
         setState((current) => ({
           ...current,

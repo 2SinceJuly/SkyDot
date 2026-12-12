@@ -643,6 +643,9 @@ export function shouldSkipBackfill(
  * Inspecting two future occurrences is insufficient for irregular calendars.
  */
 export function validateCronMinimumInterval(value: string): void {
+  // cron-parser treats an empty string as a wildcard. A task without an
+  // accepted schedule must remain unscheduled, including after a restart.
+  if (!value.trim()) throw new Error('请先编辑任务并设置执行时间。');
   const parsed = CronExpressionParser.parse(value, { tz: TIMEZONE });
   if (parsed.fields.second.values.length !== 1) {
     throw new Error('Cron frequency must be at least 60 seconds');
@@ -721,7 +724,7 @@ export function computeNextRunForSchedule(
   return d.toISOString();
 }
 
-/** Rebuild a cleared cursor when a paused task is explicitly enabled. */
+/** Only newly created or re-enabled tasks must have a future one-shot date. */
 export function computeNextRunForTaskResume(
   type: 'cron' | 'interval' | 'once',
   value: string,

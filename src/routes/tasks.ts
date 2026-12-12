@@ -1,6 +1,7 @@
 // Task management routes
 
 import { Hono, type Context } from 'hono';
+import { z } from 'zod';
 import * as crypto from 'node:crypto';
 import { sdkQuery } from '../sdk-query.js';
 import type { Variables } from '../web-context.js';
@@ -24,13 +25,12 @@ import {
   permanentlyDeleteTasksWithRevisions,
   getTaskRunById,
   getActiveTaskRunForTask,
-  getTaskRunsForTask,
   getRegisteredGroup,
   getAllRegisteredGroups,
   getUserHomeGroup,
 } from '../db.js';
 import { getMergedTaskRunHistory } from '../task-run-history.js';
-import type { AuthUser, ScheduledTask } from '../types.js';
+import type { AuthUser, RegisteredGroup, ScheduledTask } from '../types.js';
 import { TIMEZONE } from '../config.js';
 import {
   isHostExecutionGroup,
@@ -54,9 +54,15 @@ import { listOwnerAttention } from '../personal-agent/product-runtime-store.js';
 
 const tasksRoutes = new Hono<{ Variables: Variables }>();
 
-function canViewTask(task: ScheduledTask, authUser: AuthUser): boolean {
+function canViewTask(
+  task: ScheduledTask,
+  authUser: AuthUser,
+  groups?: Record<string, RegisteredGroup>,
+): boolean {
   if (task.execution_mode === 'host' && authUser.role !== 'admin') return false;
-  const group = getRegisteredGroup(task.chat_jid);
+  const group = groups
+    ? groups[task.chat_jid]
+    : getRegisteredGroup(task.chat_jid);
   if (!group) return authUser.role === 'admin';
   return (
     canAccessGroup(
@@ -67,25 +73,27 @@ function canViewTask(task: ScheduledTask, authUser: AuthUser): boolean {
   );
 }
 
-function taskPermissions(task: ScheduledTask, authUser: AuthUser) {
+// Called only for tasks that passed canViewTask in this list request.
+function visibleTaskPermissions(
+  task: ScheduledTask,
+  authUser: AuthUser,
+  groups: Record<string, RegisteredGroup>,
+  hasActiveRun: boolean,
+) {
   const isAdmin = authUser.role === 'admin';
-  const canManage = canViewTask(task, authUser);
-  const canOperateExecution =
-    canManage && (task.execution_type !== 'script' || isAdmin);
-  const executionBlockedReason = getScriptTaskHostExecutionError(
-    task,
-    getAllRegisteredGroups(),
-  );
-  const activeRun = getActiveTaskRunForTask(task.id);
+  const canOperateExecution = task.execution_type !== 'script' || isAdmin;
+  const executionBlockedReason = getScriptTaskHostExecutionError(task, groups);
   return {
-    can_edit: canManage && !task.deleted_at && task.status !== 'parsing',
+    can_edit: !task.deleted_at && task.status !== 'parsing',
     can_run:
       canOperateExecution &&
       !executionBlockedReason &&
       !task.deleted_at &&
       task.status !== 'parsing',
-    can_pause: canManage && !task.deleted_at,
-    can_stop: canOperateExecution && !!activeRun,
+    can_pause:
+      !task.deleted_at &&
+      (task.status !== 'paused' || !!task.schedule_value.trim()),
+    can_stop: canOperateExecution && hasActiveRun,
     can_delete: canOperateExecution && !task.deleted_at,
     can_restore:
       canOperateExecution && !executionBlockedReason && !!task.deleted_at,
@@ -129,15 +137,21 @@ tasksRoutes.get('/', authMiddleware, async (c) => {
     ? [...getAllTasks(), ...getDeletedTasks()]
     : getAllTasks();
   const visibleDefinitions = taskDefinitions.filter((task) =>
-    canViewTask(task, authUser),
+    canViewTask(task, authUser, allGroups),
   );
   const tasks = visibleDefinitions.map((task) => {
     const recentRuns = getMergedTaskRunHistory(task.id, 1);
+    const currentRun = getActiveTaskRunForTask(task.id) ?? null;
     return {
       ...task,
-      current_run: getActiveTaskRunForTask(task.id) ?? null,
+      current_run: currentRun,
       last_run_summary: recentRuns[0] ?? null,
-      permissions: taskPermissions(task, authUser),
+      permissions: visibleTaskPermissions(
+        task,
+        authUser,
+        allGroups,
+        !!currentRun,
+      ),
     };
   });
   const visibleTaskIds = new Set(tasks.map((t) => t.id));
@@ -186,7 +200,12 @@ tasksRoutes.get('/', authMiddleware, async (c) => {
     await Promise.allSettled(enrichPromises);
   }
 
-  return c.json({ tasks, runningTaskIds: filteredRunningIds, groupNames });
+  return c.json({
+    tasks,
+    runningTaskIds: filteredRunningIds,
+    groupNames,
+    timezone: TIMEZONE,
+  });
 });
 
 tasksRoutes.post('/', authMiddleware, async (c) => {
@@ -290,7 +309,7 @@ tasksRoutes.post('/', authMiddleware, async (c) => {
 
   let nextRun: string;
   try {
-    nextRun = computeNextRunForSchedule(schedule_type, schedule_value);
+    nextRun = computeNextRunForTaskResume(schedule_type, schedule_value);
   } catch (err) {
     return c.json(
       {
@@ -588,14 +607,26 @@ tasksRoutes.patch('/:id', authMiddleware, async (c) => {
   const scheduleChanged =
     patchData.schedule_type !== undefined ||
     patchData.schedule_value !== undefined;
+  // A completed task has no resume action. Changing its schedule makes it
+  // editable and resumable without silently enabling another execution.
+  if (
+    existing.status === 'completed' &&
+    patchData.status === undefined &&
+    ((patchData.schedule_type !== undefined &&
+      patchData.schedule_type !== existing.schedule_type) ||
+      (patchData.schedule_value !== undefined &&
+        patchData.schedule_value !== existing.schedule_value))
+  ) {
+    patchData.status = 'paused';
+  }
   // Rebuild a missing cursor when resuming. This includes future one-shot tasks
   // restored from soft deletion; restore deliberately clears next_run and leaves
   // the definition paused until the user explicitly enables it.
   const resumingWithoutNextRun =
     patchData.status === 'active' &&
     existing.status !== 'active' &&
-    existing.next_run == null &&
-    patchData.next_run === undefined;
+    ((existing.next_run == null && patchData.next_run === undefined) ||
+      !existing.schedule_value.trim());
   // A completed once-task can't be "resumed": its schedule is a past one-shot
   // timestamp. Re-activating it would either re-fire the one-shot action or
   // (with the once guard above suppressing recompute) strand it active-but-never
@@ -981,7 +1012,7 @@ function buildParsePrompt(description: string): string {
 - "summary": string — 用一句话解释你的理解（中文）
 
 注意：
-- cron 表达式中的时间为北京时间（UTC+8）
+- cron 表达式和相对日期按 ${TIMEZONE} 时区计算。一次性任务的时间必须包含时区偏移或 Z。
 - 推荐使用 5 段格式：分 时 日 月 星期
 - 支持特殊字符：*/n（步长）、a-b（范围）、a,b,c（列表）、L（最后）、W（工作日）、#（第N个）
 - 支持预定义表达式：@daily, @hourly, @weekly, @monthly, @yearly
@@ -996,13 +1027,16 @@ function buildParsePrompt(description: string): string {
 只返回 JSON，不要返回其他任何内容。`;
 }
 
+// Never interpret a model's wall-clock time in the host's local timezone.
+const aiOnceTime = z.iso.datetime({ offset: true });
+
 /** Parse AI response text into structured task params */
 function parseAiResult(
   result: string,
   description: string,
 ): {
   prompt: string;
-  schedule_type: string;
+  schedule_type: ScheduledTask['schedule_type'];
   schedule_value: string;
   summary: string;
 } | null {
@@ -1011,14 +1045,26 @@ function parseAiResult(
     const fenced = result.match(/```(?:json)?\s*([\s\S]*?)```/);
     if (fenced) jsonStr = fenced[1].trim();
     const parsed = JSON.parse(jsonStr);
-    return {
+    const definition = TaskCreateSchema.safeParse({
       prompt:
         typeof parsed.prompt === 'string' && parsed.prompt
           ? parsed.prompt
           : description,
-      schedule_type: parsed.schedule_type || 'cron',
-      schedule_value: parsed.schedule_value || '',
-      summary: parsed.summary || '',
+      schedule_type: parsed.schedule_type,
+      schedule_value: parsed.schedule_value,
+    });
+    if (!definition.success) return null;
+    const { prompt, schedule_type, schedule_value } = definition.data;
+    if (
+      schedule_type === 'once' &&
+      !aiOnceTime.safeParse(schedule_value).success
+    )
+      return null;
+    return {
+      prompt,
+      schedule_type,
+      schedule_value,
+      summary: typeof parsed.summary === 'string' ? parsed.summary : '',
     };
   } catch {
     return null;
@@ -1117,7 +1163,8 @@ tasksRoutes.post('/ai', authMiddleware, async (c) => {
     chat_jid: chatJid,
     prompt: description,
     schedule_type: 'cron',
-    schedule_value: '0 0 * * *', // placeholder, will be updated after parsing
+    // A failed or interrupted parse must never leave a runnable fallback.
+    schedule_value: '',
     context_mode: requestedContextMode ?? 'isolated',
     execution_type: 'agent',
     execution_mode: taskExecutionMode,
@@ -1148,10 +1195,7 @@ tasksRoutes.post('/ai', authMiddleware, async (c) => {
     return false;
   };
 
-  logger.info(
-    { taskId, description: description.slice(0, 80) },
-    'AI task created, parsing in background',
-  );
+  logger.info({ taskId }, 'AI task created, parsing in background');
 
   // Background: parse with SDK and update task
   void (async () => {
@@ -1160,68 +1204,29 @@ tasksRoutes.post('/ai', authMiddleware, async (c) => {
       const model = process.env.RECALL_MODEL || undefined;
       const result = await sdkQuery(parsePrompt, { model, timeout: 60_000 });
 
-      if (!result) {
-        updateParsedTask({
-          status: 'paused',
-          prompt: description,
-        });
-        logger.warn({ taskId }, 'AI parse returned null, task paused');
-        return;
-      }
-
-      const parsed = parseAiResult(result, description);
-      if (!parsed || !parsed.schedule_value) {
-        updateParsedTask({
-          status: 'paused',
-          prompt: description,
-        });
+      const parsed = result && parseAiResult(result, description);
+      if (!parsed) {
+        updateParsedTask({ status: 'paused' });
         logger.warn({ taskId }, 'AI parse result invalid, task paused');
         return;
       }
-      if (parsed.prompt.length > MAX_TASK_PROMPT_LENGTH) {
-        updateParsedTask({
-          status: 'paused',
-          prompt: description,
-        });
-        logger.warn(
-          {
-            taskId,
-            promptLength: parsed.prompt.length,
-            maxPromptLength: MAX_TASK_PROMPT_LENGTH,
-          },
-          'AI parsed prompt exceeded the task prompt limit; task paused',
-        );
-        return;
-      }
 
-      // Compute next_run using the same validation as REST/MCP. This rejects
-      // sub-minute cron schedules before the task can become active.
-      let nextRun: string | null = null;
+      let nextRun: string;
       try {
-        if (!['cron', 'interval', 'once'].includes(parsed.schedule_type)) {
-          throw new Error('Invalid schedule type');
-        }
-        nextRun = computeNextRunForSchedule(
-          parsed.schedule_type as 'cron' | 'interval' | 'once',
+        nextRun = computeNextRunForTaskResume(
+          parsed.schedule_type,
           parsed.schedule_value,
         );
       } catch {
-        // Invalid schedule, keep paused
-        updateParsedTask({
-          status: 'paused',
-          prompt: parsed.prompt,
-        });
-        logger.warn(
-          { taskId, scheduleValue: parsed.schedule_value },
-          'AI parsed schedule invalid, task paused',
-        );
+        updateParsedTask({ status: 'paused' });
+        logger.warn({ taskId }, 'AI parsed schedule invalid, task paused');
         return;
       }
 
       if (
         !updateParsedTask({
           prompt: parsed.prompt,
-          schedule_type: parsed.schedule_type as 'cron' | 'interval' | 'once',
+          schedule_type: parsed.schedule_type,
           schedule_value: parsed.schedule_value,
           next_run: nextRun,
           status: 'active',

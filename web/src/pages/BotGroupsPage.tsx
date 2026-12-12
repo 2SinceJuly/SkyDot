@@ -148,9 +148,12 @@ function GroupList() {
         </button>
       </div>
       <nav aria-label="团队栏目" className="team-switcher">
-        <Link to="/bots?view=team">Bots</Link>
+        <Link to="/bots?view=team">Dot</Link>
         <Link to="/bot-groups" aria-current="page">
           群聊
+        </Link>
+        <Link className="ml-auto" to="/agent-profiles">
+          Dot 配置
         </Link>
       </nav>
       <p className="text-sm text-muted-foreground">

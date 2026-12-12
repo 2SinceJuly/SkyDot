@@ -53,6 +53,12 @@ export function TaskCard({
   const [runningNow, setRunningNow] = useState(false);
   const navigate = useNavigate();
   const currentRun = task.current_run;
+  const pauseLabel =
+    task.status === 'parsing'
+      ? '取消解析'
+      : task.status === 'active'
+        ? '暂停后续计划'
+        : '恢复后续计划';
   const lastRun = task.last_run_summary;
   const dailyTime =
     inDotDetails && task.schedule_type === 'cron'
@@ -113,7 +119,7 @@ export function TaskCard({
 
   const handleTogglePause = (e: MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    if (task.status === 'active') {
+    if (task.status === 'active' || task.status === 'parsing') {
       onPause(task.id);
     } else {
       onResume(task.id);
@@ -222,6 +228,13 @@ export function TaskCard({
                   {new Date(task.deleted_at).toLocaleString('zh-CN')}
                 </span>
               )}
+              {task.status === 'paused' &&
+                !task.deleted_at &&
+                !task.schedule_value.trim() && (
+                  <span className="ml-2 text-xs text-muted-foreground">
+                    请先编辑任务，设置执行时间后再启用。
+                  </span>
+                )}
               {task.permissions?.execution_blocked_reason && (
                 <span className="ml-2 text-xs text-error">配置已阻止执行</span>
               )}
@@ -282,19 +295,17 @@ export function TaskCard({
 
           {!task.deleted_at &&
             task.permissions?.can_pause !== false &&
-            (task.status === 'active' || task.status === 'paused') && (
+            (task.status === 'active' ||
+              task.status === 'paused' ||
+              (task.status === 'parsing' && !task.schedule_value)) && (
               <button
                 type="button"
                 onClick={handleTogglePause}
                 className="flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-brand-50 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-                title={
-                  task.status === 'active' ? '暂停后续计划' : '恢复后续计划'
-                }
-                aria-label={
-                  task.status === 'active' ? '暂停后续计划' : '恢复后续计划'
-                }
+                title={pauseLabel}
+                aria-label={pauseLabel}
               >
-                {task.status === 'active' ? (
+                {task.status !== 'paused' ? (
                   <Pause className="h-5 w-5" />
                 ) : (
                   <Play className="h-5 w-5" />

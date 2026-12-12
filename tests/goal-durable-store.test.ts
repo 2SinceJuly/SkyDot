@@ -230,6 +230,82 @@ test('a queued execution retains its Goal version instead of executing an unrela
     'not the Goal objective',
   );
 });
+
+test('Goal chat projects only the scheduled message, keeping receipts and matching user JSON intact', async () => {
+  const { renderGoalStep } =
+    await import('../src/personal-agent/goal-context.js');
+  const { goal, task } = create();
+  const run = db.createTaskRun({ task, triggerType: 'manual' }).run;
+  const snapshot = run.definition_snapshot.personal_goal!;
+  const content = renderGoalStep(snapshot, run.id);
+  const chatJid = `web:owner#agent:${snapshot.session_id}`;
+  db.ensureChatExists(chatJid);
+  const payload = {
+    content,
+    sender: 'owner',
+    senderName: 'Personal Goal',
+    followUpBehavior: 'queue' as const,
+    execution: {
+      goalId: goal.id,
+      runId: run.id,
+      contextDigest: snapshot.content_digest,
+    },
+  };
+  const save = (requestId: string, at: string) =>
+    product.admitProductInput(
+      snapshot.session_id,
+      requestId,
+      payload,
+      (input) => {
+        db.storeMessageDirect(
+          input.id,
+          chatJid,
+          payload.sender,
+          payload.senderName,
+          content,
+          at,
+          false,
+        );
+      },
+    );
+  const user = save(randomUUID(), '2026-01-01T00:01:00Z');
+  const scheduled = save(`goal-run:${run.id}`, '2026-01-01T00:02:00Z');
+  goals.patchPersonalGoal('owner', goal.id, {
+    expected_revision: goal.revision,
+    objective: 'Newer goal text',
+  });
+  expect(db.getMessagesPage(chatJid)).toMatchObject([
+    { id: scheduled.id, content: snapshot.objective },
+    { id: user.id, content },
+  ]);
+  expect(db.getMessagesAfter(chatJid, '2026-01-01T00:01:00Z')).toMatchObject([
+    { id: scheduled.id, content: snapshot.objective },
+  ]);
+  expect(
+    db.getLatestMessagePreviewPerChat([chatJid]).get(chatJid)?.content,
+  ).toBe(snapshot.objective);
+  expect(db.getMessageText(chatJid, scheduled.id)).toBe(content);
+  expect(product.listProductInputs(snapshot.session_id)).toEqual([
+    user,
+    scheduled,
+  ]);
+
+  // An edit is user content, even when it looks like the original envelope.
+  const edited = content.replace(
+    'Frozen objective',
+    'User pasted a new objective',
+  );
+  db.storeMessageDirect(
+    scheduled.id,
+    chatJid,
+    payload.sender,
+    payload.senderName,
+    edited,
+    scheduled.created_at,
+    false,
+  );
+  expect(db.getMessagesPage(chatJid)[0].content).toBe(edited);
+});
 test('only a trusted Durable binding can reclaim a started run; a stale lease cannot commit or double-charge its budget', () => {
   const { goal, task } = create();
   const run = db.createTaskRun({ task, triggerType: 'manual' }).run;
@@ -298,6 +374,64 @@ test('pause prevents claims and original-run continuation preserves the input ow
   );
   expect(goals.getPersonalGoal('owner', goal.id)!.budget_used_runs).toBe(1);
   expect(goals.activeGoalExecution(goal.session_id!)?.run_id).toBe(run.id);
+});
+test('a local Goal paused and resumed between polls must reclaim its original run', async () => {
+  const { startProductRuntimeService } =
+    await import('../src/personal-agent/product-runtime.js');
+  const { executeGoalRuntimeStep } =
+    await import('../src/personal-agent/goal-runtime.js');
+  const { goal, task } = create();
+  const run = db.createTaskRun({ task, triggerType: 'manual' }).run;
+  const claim = db.claimNextTaskRun('rapid-resume', 60000)!;
+  db.markTaskRunExecutionStarted(
+    claim.id,
+    claim.lease_owner,
+    claim.lease_token,
+  );
+  const snapshot = run.definition_snapshot.personal_goal!;
+  const input = product.admitProductInput(
+    snapshot.session_id,
+    `goal-run:${claim.id}`,
+    {
+      content: snapshot.objective,
+      sender: 'owner',
+      senderName: 'Personal Goal',
+      followUpBehavior: 'queue',
+      execution: {
+        goalId: goal.id,
+        runId: claim.id,
+        contextDigest: snapshot.content_digest,
+      },
+    },
+    () => {},
+  );
+  product.markProductInputSubmitted(input.id, 1);
+  const runtime = startProductRuntimeService();
+  try {
+    vi.spyOn(runtime, 'reconcile').mockResolvedValue(undefined);
+    const authorize = vi
+      .spyOn(runtime, 'authorize')
+      .mockReturnValue(product.requireProductRuntime(snapshot.session_id));
+    const step = executeGoalRuntimeStep(claim);
+    await Promise.resolve();
+    expect(authorize).toHaveBeenCalledTimes(1);
+    const paused = goals.patchPersonalGoal('owner', goal.id, {
+      expected_revision: goals.getPersonalGoal('owner', goal.id)!.revision,
+      status: 'paused',
+    });
+    await runtime.suspendGoalSession(snapshot.session_id);
+    goals.patchPersonalGoal('owner', goal.id, {
+      expected_revision: paused.revision,
+      status: 'running',
+    });
+    // A late receipt must not let the retired owner settle the run.
+    product.finishProductInput(input.id, true, () => {});
+    await expect(step).rejects.toBeInstanceOf(goals.GoalExecutionPending);
+    expect(goals.getPersonalGoal('owner', goal.id)!.budget_used_runs).toBe(1);
+  } finally {
+    vi.restoreAllMocks();
+    await runtime.close();
+  }
 });
 test('a local executor can bind only the current started Scheduler claim', () => {
   const { task } = create();

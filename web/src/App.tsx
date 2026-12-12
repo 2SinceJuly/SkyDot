@@ -10,22 +10,44 @@ import { lazy, Suspense } from 'react';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SetupPage } from './pages/SetupPage';
-import { SetupProvidersPage } from './pages/SetupProvidersPage';
-import { SetupChannelsPage } from './pages/SetupChannelsPage';
 import { AuthGuard } from './components/auth/AuthGuard';
-import { AppLayout } from './components/layout/AppLayout';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { APP_BASE, shouldUseHashRouter } from './utils/url';
 import { BOT_FIRST_HOME_ENABLED } from './utils/bot-first';
 import { shouldPreloadChatRoute } from './utils/chat-route-preload';
 import { Toaster } from '@/components/ui/sonner';
 
-let chatPagePromise:
-  | Promise<{ default: typeof import('./pages/ChatPage').ChatPage }>
-  | undefined;
-const loadChatPage = () =>
-  (chatPagePromise ??= import('./pages/ChatPage').then((m) => ({
-    default: m.ChatPage,
-  })));
+// Login and first-time setup don't need the authenticated application or its
+// chat stores. Start importing those only after the session is confirmed.
+const AppLayout = lazy(() =>
+  import('./components/layout/AppLayout').then((m) => ({
+    default: m.AppLayout,
+  })),
+);
+const SetupProvidersPage = lazy(() =>
+  import('./pages/SetupProvidersPage').then((m) => ({
+    default: m.SetupProvidersPage,
+  })),
+);
+const SetupChannelsPage = lazy(() =>
+  import('./pages/SetupChannelsPage').then((m) => ({
+    default: m.SetupChannelsPage,
+  })),
+);
+const importChatPage = () =>
+  import('./pages/ChatPage').then((m) => ({ default: m.ChatPage }));
+let chatPagePromise: ReturnType<typeof importChatPage> | undefined;
+function loadChatPage() {
+  if (!chatPagePromise) {
+    chatPagePromise = importChatPage();
+    // A failed speculative download must not become an unhandled rejection
+    // or poison a later visit to chat.
+    chatPagePromise.catch(() => {
+      chatPagePromise = undefined;
+    });
+  }
+  return chatPagePromise;
+}
 const ChatPage = lazy(loadChatPage);
 
 // Start the expensive chat split as soon as the entry executes, but only for
@@ -84,31 +106,34 @@ const CapabilitiesPage = lazy(() =>
   })),
 );
 
-function UsageRouteFallback() {
+function RouteLoading({ label }: { label: string }) {
   return (
     <div
-      className="min-h-full px-4 py-5 sm:px-6 lg:px-8 lg:py-8"
+      className="flex min-h-24 items-center justify-center p-6 text-sm text-muted-foreground motion-safe:animate-pulse"
       role="status"
-      aria-live="polite"
     >
-      <div className="mx-auto max-w-7xl rounded-xl border border-border bg-card/40 p-6 text-sm text-muted-foreground motion-safe:animate-pulse">
-        正在加载用量分析…
-      </div>
+      {label}
     </div>
   );
 }
 
+function UsageRouteFallback() {
+  return <RouteLoading label="正在加载用量分析…" />;
+}
+
 function AgentProfilesRouteFallback() {
+  return <RouteLoading label="正在加载智能体设置…" />;
+}
+
+function ProtectedEntry({ children }: { children: React.ReactNode }) {
   return (
-    <div
-      className="min-h-full px-4 py-5 sm:px-6 lg:px-8 lg:py-8"
-      role="status"
-      aria-live="polite"
-    >
-      <div className="mx-auto max-w-6xl rounded-xl border border-border bg-card/40 p-6 text-sm text-muted-foreground motion-safe:animate-pulse">
-        正在加载智能体设置…
-      </div>
-    </div>
+    <AuthGuard>
+      <ErrorBoundary>
+        <Suspense fallback={<RouteLoading label="正在打开 SkyDot…" />}>
+          {children}
+        </Suspense>
+      </ErrorBoundary>
+    </AuthGuard>
   );
 }
 
@@ -121,42 +146,32 @@ const appRoutes = createRoutesFromElements(
     <Route
       path="/setup/providers"
       element={
-        <AuthGuard>
+        <ProtectedEntry>
           <SetupProvidersPage />
-        </AuthGuard>
+        </ProtectedEntry>
       }
     />
     <Route
       path="/setup/channels"
       element={
-        <AuthGuard>
+        <ProtectedEntry>
           <SetupChannelsPage />
-        </AuthGuard>
+        </ProtectedEntry>
       }
     />
 
     {/* Protected Routes with Layout */}
     <Route
       element={
-        <AuthGuard>
+        <ProtectedEntry>
           <AppLayout />
-        </AuthGuard>
+        </ProtectedEntry>
       }
     >
       <Route
         path="/chat/:groupFolder?"
         element={
-          <Suspense
-            fallback={
-              <div
-                className="flex h-full items-center justify-center text-sm text-muted-foreground motion-safe:animate-pulse"
-                role="status"
-                aria-live="polite"
-              >
-                正在加载会话…
-              </div>
-            }
-          >
+          <Suspense fallback={<RouteLoading label="正在加载会话…" />}>
             <ChatPage />
           </Suspense>
         }
@@ -165,7 +180,7 @@ const appRoutes = createRoutesFromElements(
       <Route
         path="/bots"
         element={
-          <Suspense fallback={null}>
+          <Suspense fallback={<RouteLoading label="正在加载我的 Dot…" />}>
             <BotsPage />
           </Suspense>
         }
@@ -173,7 +188,7 @@ const appRoutes = createRoutesFromElements(
       <Route
         path="/bot-groups/:groupId?"
         element={
-          <Suspense fallback={null}>
+          <Suspense fallback={<RouteLoading label="正在加载群聊…" />}>
             <BotGroupsPage />
           </Suspense>
         }
@@ -189,7 +204,7 @@ const appRoutes = createRoutesFromElements(
       <Route
         path="/tasks"
         element={
-          <Suspense fallback={null}>
+          <Suspense fallback={<RouteLoading label="正在加载定时任务…" />}>
             <TasksPage />
           </Suspense>
         }
@@ -197,7 +212,7 @@ const appRoutes = createRoutesFromElements(
       <Route
         path="/goals"
         element={
-          <Suspense fallback={null}>
+          <Suspense fallback={<RouteLoading label="正在加载我的工作…" />}>
             <GoalsPage />
           </Suspense>
         }
@@ -206,7 +221,7 @@ const appRoutes = createRoutesFromElements(
         path="/monitor"
         element={
           <AuthGuard requiredPermission="manage_system_config">
-            <Suspense fallback={null}>
+            <Suspense fallback={<RouteLoading label="正在加载运行状态…" />}>
               <MonitorPage />
             </Suspense>
           </AuthGuard>
@@ -223,7 +238,7 @@ const appRoutes = createRoutesFromElements(
       <Route
         path="/billing"
         element={
-          <Suspense fallback={null}>
+          <Suspense fallback={<RouteLoading label="正在加载账单…" />}>
             <BillingPage />
           </Suspense>
         }
@@ -231,7 +246,7 @@ const appRoutes = createRoutesFromElements(
       <Route
         path="/memory"
         element={
-          <Suspense fallback={null}>
+          <Suspense fallback={<RouteLoading label="正在加载记忆…" />}>
             <MemoryPage />
           </Suspense>
         }
@@ -239,7 +254,7 @@ const appRoutes = createRoutesFromElements(
       <Route
         path="/capabilities/:section?"
         element={
-          <Suspense fallback={null}>
+          <Suspense fallback={<RouteLoading label="正在加载能力库…" />}>
             <CapabilitiesPage />
           </Suspense>
         }
@@ -259,7 +274,7 @@ const appRoutes = createRoutesFromElements(
       <Route
         path="/settings"
         element={
-          <Suspense fallback={null}>
+          <Suspense fallback={<RouteLoading label="正在加载设置…" />}>
             <SettingsPage />
           </Suspense>
         }
@@ -274,7 +289,7 @@ const appRoutes = createRoutesFromElements(
               'view_audit_log',
             ]}
           >
-            <Suspense fallback={null}>
+            <Suspense fallback={<RouteLoading label="正在加载用户管理…" />}>
               <UsersPage />
             </Suspense>
           </AuthGuard>

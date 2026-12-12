@@ -204,18 +204,23 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
 </head><body><main><h1>SkyDot Backend 未连接</h1><p>请先启动 SkyDot Backend，或检查桌面应用配置的服务地址：</p><p><code>${safeUrl}</code></p><button id="retry">重试连接</button><script>document.getElementById('retry').addEventListener('click',()=>window.skydotDesktop?.retry())</script></main></body></html>`;
 }
 
-async function loadRenderer(): Promise<void> {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+// Electron reports a failed navigation both to did-fail-load and to
+// loadURL's promise. The event owns recovery for initial loads, retries and
+// reloads. A late rejection must never navigate a replacement window.
+async function navigate(window: BrowserWindow, url: string): Promise<void> {
+  if (window.isDestroyed()) return;
   try {
-    await mainWindow.loadURL(rendererUrl);
+    await window.loadURL(url);
   } catch (error) {
-    console.warn('[desktop] renderer could not load', error);
-    if (!mainWindow.isDestroyed()) {
-      await mainWindow.loadURL(
-        `data:text/html;charset=utf-8,${encodeURIComponent(errorPageHtml(rendererUrl))}`,
-      );
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!window.isDestroyed() && code !== 'ERR_ABORTED') {
+      console.warn('[desktop] navigation failed', code);
     }
   }
+}
+
+async function loadRenderer(): Promise<void> {
+  if (mainWindow) await navigate(mainWindow, rendererUrl);
 }
 
 function createMainWindow(): BrowserWindow {
@@ -263,7 +268,8 @@ function createMainWindow(): BrowserWindow {
       console.warn(
         `[desktop] renderer load failed (${errorCode}): ${errorDescription}`,
       );
-      void window.loadURL(
+      void navigate(
+        window,
         `data:text/html;charset=utf-8,${encodeURIComponent(errorPageHtml(validatedURL || rendererUrl))}`,
       );
     },

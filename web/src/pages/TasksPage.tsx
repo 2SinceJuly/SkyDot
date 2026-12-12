@@ -130,7 +130,10 @@ export function TaskManagement({
   ]).size;
   useEffect(() => {
     if (!hasParsing && !hasRunning && !hasNotificationWork) return;
-    const interval = setInterval(loadTasks, 3000);
+    const interval = setInterval(() => {
+      // Let a slow poll finish instead of continually superseding its response.
+      if (!useTasksStore.getState().loading) void loadTasks();
+    }, 3000);
     return () => clearInterval(interval);
   }, [hasParsing, hasRunning, hasNotificationWork, loadTasks]);
 
@@ -156,16 +159,19 @@ export function TaskManagement({
       targetJid ?? data.chatJid,
       data.contextMode,
     );
-    if (!useTasksStore.getState().error) {
-      setShowCreateForm(false);
-      setView('current');
+    setShowCreateForm(false);
+    setView('current');
+    if (useTasksStore.getState().error) {
+      showToast('任务已创建', '列表暂时无法刷新，请稍后刷新查看。');
     }
   };
 
   const handlePause = async (id: string) => {
     if (
       confirm(
-        '暂停后续计划？\n\n当前正在运行的任务会继续执行。如需终止，请使用“停止当前运行”。',
+        tasks.find((task) => task.id === id)?.status === 'parsing'
+          ? '取消解析并保留任务描述？你可以手动设置执行时间。'
+          : '暂停后续计划？\n\n当前正在运行的任务会继续执行。如需终止，请使用“停止当前运行”。',
       )
     ) {
       await updateTaskStatus(id, 'paused');

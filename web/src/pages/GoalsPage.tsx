@@ -356,10 +356,11 @@ export function GoalsPage() {
                   setDetailOpen(false);
                   setShowCreate(true);
                 }}
+                title={retryCreate ? '核对原提交' : '新建目标'}
                 disabled={disabled}
               >
                 <Plus className="size-4" />
-                {retryCreate ? '核对原提交' : '新建目标'}
+                {retryCreate ? '核对原提交' : '新建'}
               </Button>
             </>
           }
@@ -414,6 +415,7 @@ export function GoalsPage() {
             >
               <SheetContent
                 side={desktop ? 'right' : 'bottom'}
+                className="overflow-y-auto"
                 onCloseAutoFocus={(event) => {
                   event.preventDefault();
                   if (!detailOpen)
@@ -423,7 +425,7 @@ export function GoalsPage() {
                     });
                 }}
               >
-                <SheetHeader>
+                <SheetHeader className="pr-14">
                   <SheetTitle>新建目标</SheetTitle>
                   <SheetDescription>
                     写下目标与完成条件，再开始委托。
@@ -440,7 +442,7 @@ export function GoalsPage() {
                 <form
                   onSubmit={(event) => void create(event)}
                   aria-label="创建个人委托"
-                  className="space-y-3 py-2"
+                  className="space-y-3 px-4 pb-4"
                 >
                   <fieldset
                     disabled={busy || retryCreate}
@@ -1041,7 +1043,7 @@ function WorkDetailSurface({
           });
         }}
       >
-        <SheetHeader>
+        <SheetHeader className="pr-14">
           <SheetTitle>目标进展</SheetTitle>
           <SheetDescription>{title}</SheetDescription>
         </SheetHeader>
