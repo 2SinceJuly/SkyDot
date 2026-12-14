@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useCallback,
 } from 'react';
+import type { MessageQuote } from '../../lib/message-presentation';
 import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 import { successTap } from '../../hooks/useHaptic';
 import {
@@ -71,6 +72,8 @@ interface MessageInputProps {
     followUpBehavior?: FollowUpMode,
   ) => Promise<boolean> | boolean;
   groupJid?: string;
+  quote?: MessageQuote | null;
+  onClearQuote?: () => void;
   disabled?: boolean;
   contextLabel?: string;
   onResetSession?: () => void;
@@ -89,6 +92,8 @@ interface MessageInputProps {
 export function MessageInput({
   onSend,
   groupJid,
+  quote,
+  onClearQuote,
   disabled = false,
   contextLabel,
   onResetSession,
@@ -140,6 +145,10 @@ export function MessageInput({
   const { mode: displayMode } = useDisplayMode();
   const isCompact = displayMode === 'compact';
   const isMobile = useMediaQuery('(max-width: 1023px)');
+
+  useLayoutEffect(() => {
+    if (quote) textareaRef.current?.focus();
+  }, [quote]);
 
   // iOS keyboard adaptation
   useKeyboardHeight();
@@ -290,6 +299,10 @@ export function MessageInput({
       const prefix = `[我上传了以下文件到工作区，请查看并使用]\n${list}`;
       message = message ? `${prefix}\n\n${message}` : prefix;
     }
+    if (quote) {
+      const excerpt = quote.excerpt.replace(/^/gm, '> ');
+      message = `引用「${quote.author}」的消息\n${excerpt}\n\n${message}`;
+    }
     const attachments = hasImages
       ? pendingImages.map((img) => ({ data: img.data, mimeType: img.mimeType }))
       : undefined;
@@ -307,6 +320,7 @@ export function MessageInput({
 
     if (ok) {
       successTap();
+      if (quote) onClearQuote?.();
       setContent('');
       if (groupJid) clearDraft(groupJid);
       if (draftTimerRef.current) {
@@ -1003,6 +1017,29 @@ export function MessageInput({
             </div>
           )}
 
+          {quote && (
+            <div className="mx-3 mt-2 flex items-center gap-2 border-l-2 border-primary pl-3">
+              <div role="status" className="min-w-0 flex-1 text-sm">
+                <span className="block truncate font-medium">
+                  引用「{quote.author}」的消息
+                </span>
+                <span className="line-clamp-2 break-words text-muted-foreground">
+                  {quote.excerpt}
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="取消引用"
+                className="product-icon-action shrink-0"
+                onClick={() => {
+                  onClearQuote?.();
+                  textareaRef.current?.focus();
+                }}
+              >
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {/* Pending images preview */}
           {pendingImages.length > 0 && (
             <div className="px-3 pt-2.5 pb-1 border-b border-border">

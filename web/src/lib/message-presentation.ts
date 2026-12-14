@@ -1,5 +1,20 @@
 import type { Message } from '../stores/chat';
 
+export interface MessageQuote {
+  author: string;
+  excerpt: string;
+}
+
+export function quoteMessage(author: string, content: string): MessageQuote {
+  const characters = Array.from(content.trim().replace(/\r\n?/g, '\n'));
+  const limit = 320;
+  const excerpt =
+    characters.length > limit
+      ? characters.slice(0, limit).join('') + '…'
+      : characters.join('');
+  return { author, excerpt };
+}
+
 const LEGACY_INTERRUPTED_SUFFIX = /\n\n---\n\*⚠️ 已中断\*\s*$/;
 const LEGACY_STOPPED_SUFFIX = /(?:^|\n\n)---\n\*已停止\*\s*$/;
 const LEGACY_HELD_PREFIX =
