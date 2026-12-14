@@ -29,6 +29,8 @@ import {
   linkPersonalGoalTask,
   listPersonalGoalEvents,
   listPersonalGoals,
+  listGoalArtifactReceipts,
+  type GoalArtifactRow,
   listPersonalGoalTaskIds,
   patchPersonalGoal,
   listGoalExecutionEvidence,
@@ -80,8 +82,7 @@ routes.get('/availability', authMiddleware, (c) => {
     .max(256)
     .safeParse(c.req.query('workspace_jid'));
   return c.json({
-    enabled:
-      process.env.SKYDOT_PERSONAL_GOALS?.trim().toLowerCase() === 'true',
+    enabled: process.env.SKYDOT_PERSONAL_GOALS?.trim().toLowerCase() === 'true',
     cloud_enabled:
       workspace.success && cloudGoalAvailable(c.get('user').id, workspace.data),
     cloud_max_runs: CLOUD_GOAL_RUN_LIMIT,
@@ -175,6 +176,45 @@ routes.get('/', (c) => {
       canUseWorkspace(user, goal.workspace_jid),
     ),
   });
+});
+routes.get('/artifacts', (c) => {
+  const user = c.get('user');
+  const query = z
+    .object({ before: z.iso.datetime().optional(), id: z.uuid().optional() })
+    .refine((input) => Boolean(input.before) === Boolean(input.id))
+    .parse(c.req.query());
+  let before: [string, string] | undefined =
+    query.before && query.id ? [query.before, query.id] : undefined;
+  const pageSize = 20;
+  const artifacts: GoalArtifactRow[] = [];
+  const sessionWorkspaces = new Map<string, string | null>();
+  while (artifacts.length <= pageSize) {
+    const rows = listGoalArtifactReceipts(user.id, before, pageSize + 1);
+    for (const row of rows) {
+      if (!sessionWorkspaces.has(row.session_id)) {
+        let workspace: string | null = null;
+        if (canUseWorkspace(user, row.workspace_jid)) {
+          try {
+            workspace = getProductRuntimeService().authorize(
+              row.session_id,
+              user.id,
+            ).workspace_jid;
+          } catch {
+            // Sessions whose authority changed are omitted just as their contents are.
+          }
+        }
+        sessionWorkspaces.set(row.session_id, workspace);
+      }
+      if (sessionWorkspaces.get(row.session_id) === row.workspace_jid)
+        artifacts.push(row);
+      if (artifacts.length > pageSize) break;
+    }
+    if (rows.length <= pageSize) break;
+    const last = rows[rows.length - 1];
+    before = [last.completed_at, last.id];
+  }
+  const hasMore = artifacts.length > pageSize;
+  return c.json({ artifacts: artifacts.slice(0, pageSize), hasMore });
 });
 routes.post('/', async (c) => {
   const input = GoalCreateSchema.parse(await c.req.json().catch(() => ({})));

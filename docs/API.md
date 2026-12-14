@@ -62,6 +62,8 @@ Durable Session approvals use authenticated `GET /api/groups/:jid/sessions/:sess
 
 With both Goal and Durable rollout flags enabled, `POST /api/goals` in an authorized Host workspace without a supplied Session atomically provisions its Session/task and returns the existing Scheduler's initial run receipt. The original creation key is retained across retries. `GET /api/goals/:id` includes frozen execution snapshots, verified artifact evidence and `managed_execution`; default managed delivery is the owned Session/workspace. Pause retains the original run, resume reclaims it, and cancel revokes pending consent. Natural-language completion requires explicit revision-bound confirmation after verified evidence exists; literal `artifact_contains:TEXT` conditions are evaluated against the actual artifact. Existing non-Durable/manual tasks retain their previous APIs.
 
+`GET /api/goals/artifacts` 按保存时间倒序返回最多 20 项成果元数据及 `hasMore`。下一页传入末项的 `completed_at` 与 `id` 作为 `before`、`id` 参数。条目来自本人可访问工作区内仍获授权的会话，已完成审批的内容摘要须匹配来源目标执行回执。正文沿用 `GET /api/groups/:jid/sessions/:sessionId/artifacts/:artifactId` 核对实际私有文件。
+
 ### Durable 产品 Session（可选 Host rollout）
 
 `SKYDOT_DURABLE_RUNTIME=true` 仅影响新建的已授权 Host conversation Session。现有、主会话及 Docker 会话继续原执行路径，已创建 Session 的引擎不随开关或重启改变。创建 `/api/groups/:jid/sessions`（兼容 `/agents`）可携带 `requestId` 或 `Idempotency-Key`；同一标识和参数返回同一会话，不同参数返回冲突。
