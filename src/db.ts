@@ -4521,6 +4521,93 @@ export function getDeletedTasks(): ScheduledTask[] {
     .map(mapTaskRow);
 }
 
+/** Include unattributed legacy tasks only when their target is this user's private home. */
+export function getPersonalBriefingTasks(owner: string): ScheduledTask[] {
+  return db
+    .prepare(
+      `
+    SELECT t.* FROM scheduled_tasks t
+    JOIN registered_groups g ON g.jid=t.chat_jid AND g.folder=t.group_folder
+    WHERE t.created_by=? OR (t.created_by IS NULL AND g.is_home=1 AND g.created_by=?)
+  `,
+    )
+    .all(owner, owner)
+    .map(mapTaskRow);
+}
+
+export type BriefingRun = {
+  task_id: string;
+  started_at: string;
+  completed_at: string;
+  status: 'success' | 'failed' | 'cancelled' | 'delivered' | 'missed';
+  excerpt: string | null;
+};
+
+/** Latest completion per task from both generations. Never fetch unbounded result bodies. */
+export function getLatestBriefingRuns(
+  taskIds: string[],
+  since: string,
+  through: string,
+): BriefingRun[] {
+  if (!taskIds.length) return [];
+  const ids = JSON.stringify(taskIds);
+  const durable = db
+    .prepare(
+      `
+    WITH ranked AS (
+      SELECT r.id, r.task_id, ROW_NUMBER() OVER (
+        PARTITION BY r.task_id ORDER BY r.completed_at DESC, r.id DESC
+      ) AS position
+      FROM json_each(?) v CROSS JOIN task_runs r ON r.task_id=v.value
+      WHERE r.completed_at BETWEEN ? AND ?
+        AND r.status IN ('success','failed','cancelled','delivered','missed')
+    )
+    SELECT r.task_id, COALESCE(r.started_at,r.created_at) AS started_at, r.completed_at,
+      r.status, SUBSTR(COALESCE(r.error,r.result),1,160) AS excerpt
+    FROM ranked JOIN task_runs r ON r.id=ranked.id WHERE ranked.position=1
+  `,
+    )
+    .all(ids, since, through) as BriefingRun[];
+  const legacy = db
+    .prepare(
+      `
+    WITH completions AS (
+      SELECT l.id, l.task_id,
+        strftime('%Y-%m-%dT%H:%M:%fZ',l.run_at,printf('%+.3f seconds',l.duration_ms/1000.0)) AS ended
+      FROM json_each(?) v CROSS JOIN task_run_logs l ON l.task_id=v.value
+      WHERE l.run_at <= ? AND l.status IN ('success','error','queued')
+    ), ranked AS (
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY ended DESC, id DESC) AS position
+      FROM completions WHERE ended BETWEEN ? AND ?
+    )
+    SELECT l.task_id, l.run_at AS started_at, ranked.ended AS completed_at,
+      CASE l.status WHEN 'error' THEN 'failed' WHEN 'queued' THEN 'delivered' ELSE 'success' END AS status,
+      SUBSTR(COALESCE(l.error,l.result),1,160) AS excerpt
+    FROM ranked JOIN task_run_logs l ON l.id=ranked.id WHERE ranked.position=1
+  `,
+    )
+    .all(ids, through, since, through) as BriefingRun[];
+  const latest = new Map(durable.map((row) => [row.task_id, row]));
+  for (const row of legacy) {
+    const current = latest.get(row.task_id);
+    // The old log mirrors a durable execution a few milliseconds later.
+    // A cancelled worker may close its mirror with an error after the fence.
+    const mirror =
+      current &&
+      (current.status === row.status ||
+        (current.status === 'cancelled' && row.status === 'failed')) &&
+      Math.abs(Date.parse(row.started_at) - Date.parse(current.started_at)) <=
+        5000;
+    if (!current || (!mirror && row.completed_at > current.completed_at))
+      latest.set(row.task_id, row);
+  }
+  return [...latest.values()].sort(
+    (a, b) =>
+      b.completed_at.localeCompare(a.completed_at) ||
+      a.task_id.localeCompare(b.task_id),
+  );
+}
+
 export interface WorkspaceTaskRebuildPause {
   groupFolder: string;
   tasks: Array<{

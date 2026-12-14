@@ -20,6 +20,8 @@ export function productNavActive(
     search.startsWith('?') ? search.slice(1) : search,
   );
   const expected = new URLSearchParams(query);
+  if (base === '/tasks' && pathname === '/tasks/briefing')
+    return !expected.has('view');
   if (base === '/bots')
     return (
       pathname === '/bots' &&

@@ -50,6 +50,11 @@ const BotGroupsPage = lazy(() =>
 const TasksPage = lazy(() =>
   import('./pages/TasksPage').then((m) => ({ default: m.TasksPage })),
 );
+const DailyBriefingPage = lazy(() =>
+  import('./pages/DailyBriefingPage').then((m) => ({
+    default: m.DailyBriefingPage,
+  })),
+);
 const GoalsPage = lazy(() =>
   import('./pages/GoalsPage').then((m) => ({ default: m.GoalsPage })),
 );
@@ -183,6 +188,14 @@ const appRoutes = createRoutesFromElements(
         element={
           <Suspense fallback={<AgentProfilesRouteFallback />}>
             <AgentProfilesPage />
+          </Suspense>
+        }
+      />
+      <Route
+        path="/tasks/briefing"
+        element={
+          <Suspense fallback={null}>
+            <DailyBriefingPage />
           </Suspense>
         }
       />
