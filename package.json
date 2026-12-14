@@ -20,6 +20,7 @@
     "format:check": "node scripts/check-format-changed.mjs",
     "format:changed": "node scripts/check-format-changed.mjs --write",
     "docs:check": "node scripts/check-docs.mjs",
+    "pretest": "npm --prefix container/agent-runner run build",
     "test": "node scripts/run-node-cli.mjs vitest",
     "test:real-model": "tsx scripts/test-real-model-smoke.ts",
     "test:personal-agent-live": "node --import tsx scripts/test-personal-agent-live.ts",
