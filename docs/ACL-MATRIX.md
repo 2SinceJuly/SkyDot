@@ -79,7 +79,7 @@
 | `/api/skills/*`                                     | Login，仅本人用户 Skills                      |
 | 用户级 `/api/mcp-servers/*`                         | Login，仅本人配置                             |
 | Workspace Memory v2                                 | Login + Workspace owner ACL，见 4.5           |
-| SkyDot Owner Profile                              | Home actual owner + runtime exact-turn gate   |
+| SkyDot Owner Profile                                | Home actual owner + runtime exact-turn gate   |
 | `/api/usage/*`                                      | Login；普通用户只见本人，管理视图再按角色过滤 |
 | `/api/billing/my/*`                                 | Login，仅本人                                 |
 
@@ -100,7 +100,7 @@
 需要 Access 的典型操作：
 
 - 列表中的工作区投影
-- 读取消息与文件
+- 读取消息与文件，包括在当前对话查找正文。消息检索沿用历史路由的 Home 渠道归属与子会话所属工作区校验。
 - 发送普通消息
 - 查看 Runtime Session、绑定和项目能力
 - 打开 Web 终端前的资源检查
@@ -180,9 +180,9 @@ Runtime 的权限更严格：
 
 | 上下文                                       | 投影                | 修改                  |
 | -------------------------------------------- | ------------------- | --------------------- |
-| Home 内置 SkyDot + actual owner turn       | 允许                | 当前 active turn 允许 |
-| Home 内置 SkyDot + 非 owner 群成员 turn    | 拒绝                | 拒绝                  |
-| Home 内置 SkyDot 普通 Runtime Session      | actual owner 时允许 | 当前 active turn 允许 |
+| Home 内置 SkyDot + actual owner turn         | 允许                | 当前 active turn 允许 |
+| Home 内置 SkyDot + 非 owner 群成员 turn      | 拒绝                | 拒绝                  |
+| Home 内置 SkyDot 普通 Runtime Session        | actual owner 时允许 | 当前 active turn 允许 |
 | 自定义 AgentProfile / Scheduled / Task/Spawn | 拒绝                | 拒绝                  |
 | SDK Sub-Agent                                | 拒绝                | 拒绝                  |
 

@@ -75,6 +75,7 @@ const TerminalPanel = lazy(() =>
   import('./TerminalPanel').then((m) => ({ default: m.TerminalPanel })),
 );
 import { ImBindingDialog } from './ImBindingDialog';
+import { HistorySearch } from './HistorySearch';
 import { SessionSidebar } from './SessionSidebar';
 import { showToast } from '../../utils/toast';
 import {
@@ -1107,7 +1108,7 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
     >
       <div className={cn('min-w-0 flex-1 flex-col', 'flex')}>
         {/* Header */}
-        <div className="flex items-center gap-3 px-6 py-4 max-lg:px-4 max-md:px-2 max-md:gap-1 max-lg:py-2.5 max-lg:bg-background/60 max-lg:backdrop-blur-xl max-lg:saturate-[1.8] max-lg:border-border/40">
+        <div className="relative z-10 flex items-center gap-3 px-6 py-4 max-lg:px-4 max-md:px-2 max-md:gap-1 max-lg:py-2.5 max-lg:bg-background/60 max-lg:backdrop-blur-xl max-lg:saturate-[1.8] max-lg:border-border/40">
           {onBack && (
             <button
               onClick={handleBackAction}
@@ -1155,7 +1156,18 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
             </h2>
             <details className="chat-technical-summary">
               <summary>对话详情</summary>
-              <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                {(!activeAgentTab || isConversationTab) && (
+                  <HistorySearch
+                    key={JSON.stringify([
+                      currentUser?.id,
+                      groupJid,
+                      activeAgentTab,
+                    ])}
+                    groupJid={groupJid}
+                    agentId={activeAgentTab}
+                  />
+                )}
                 <span className="truncate">{contextSummary}</span>
                 {group.execution_mode && (
                   <>

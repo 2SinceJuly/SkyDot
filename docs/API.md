@@ -130,6 +130,7 @@ Public：
   `data/extra/` 和任务运行历史
 - `POST /api/groups/:jid/reset-owner`，admin break-glass
 - `GET /api/groups/:jid/messages`
+- 同一路由接受 `search`（1–120 个字符）查找这段对话的普通消息正文。可传 `agentId` 选择会话。搜索按字面匹配，单次检查一批历史，返回 `hits` 和 `next`。继续查找时将 `next.id`、`next.chatJid` 作为 `beforeId`、`beforeJid` 原样传回；历史位置失效时返回 409。
 - `DELETE /api/groups/:jid/messages/:messageId`
 - `GET|PUT /api/groups/:jid/env`
 - `GET|PUT /api/groups/:jid/mcp`，仅兼容旧客户端
