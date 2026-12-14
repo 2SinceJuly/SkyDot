@@ -23,6 +23,8 @@ export function durableStatusLine(input: {
   busy?: boolean;
   retrying?: boolean;
   pendingApprovals?: number;
+  goalStatus?: string;
+  failureKind?: string;
   currentTool?: string | null;
   partialText?: string;
 }): string | null {
@@ -32,14 +34,25 @@ export function durableStatusLine(input: {
     input.executionState === 'waiting_for_approval'
   )
     return `${name} · 等你确认`;
+  if (
+    input.goalStatus === 'waiting_for_device' ||
+    input.executionState === 'waiting_for_device'
+  )
+    return `${name} · 等待设备`;
   if (input.executionState === 'recovering' || input.retrying)
     return `${name} · 正在恢复`;
   if (input.executionState === 'blocked') return `${name} · 需要核对`;
+  if (input.executionState === 'failed' && input.failureKind === 'aborted')
+    return `${name} · 执行已停止`;
   if (input.executionState === 'failed' || input.executionState === 'suspended')
     return `${name} · 没有完成`;
   if (input.executionState === 'waiting_for_scheduler')
     return `${name} · 排队中`;
-  if (input.executionState === 'cancelled') return null;
+  if (
+    input.executionState === 'cancelled' ||
+    input.executionState === 'completed'
+  )
+    return null;
   const tool = friendlyComputerTool(input.currentTool);
   if (input.busy || input.executionState === 'active') {
     if (tool) return `${name} · 正在${tool}`;
@@ -62,5 +75,5 @@ export function durableInputNeedsAction(input?: {
   state?: string;
   disposition?: string;
 }): boolean {
-  return input?.state === 'failed' || input?.disposition === 'failed';
+  return (input?.disposition ?? input?.state) === 'failed';
 }

@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { Smartphone } from 'lucide-react';
 import { DurableQueue } from './DurableQueue';
 import { useDurableControl } from './useDurableControl';
+import { durableStatusLine } from './durable-status-copy';
 import { SessionMcpTools } from './SessionMcpTools';
 import {
   Sheet,
@@ -105,6 +106,7 @@ export function PocketPanel() {
     : queue.length;
   const queueLabel =
     queueSize === null ? '队列待核对' : `已排队 ${queueSize} 条`;
+  const snapshot = control.snapshot;
   useEffect(() => {
     if (
       !durable ||
@@ -129,6 +131,9 @@ export function PocketPanel() {
   routeRef.current = route;
   const [open, setOpen] = useState(false);
   const [connected, setConnected] = useState(wsManager.isConnected());
+  useEffect(() => {
+    if (open && connected && durable) void control.refresh();
+  }, [open, connected, durable, control.refresh]);
   const [remote, setRemote] = useState(savedOrigin);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -390,6 +395,27 @@ export function PocketPanel() {
                   ? `${group?.name} · ${agentId ? agents.find((a) => a.id === agentId)?.name : '主会话'}`
                   : '请先打开需要接续的会话'}
               </h3>
+              <p className="text-sm text-muted-foreground" role="status">
+                {connected
+                  ? '已连接服务端'
+                  : '连接已断开，服务端任务不会因此停止'}
+              </p>
+              {durable && snapshot && (
+                <p role="status" aria-label="持久执行状态" className="text-sm">
+                  {durableStatusLine({
+                    dotName: group?.name ?? 'Dot',
+                    executionState: snapshot.executionState,
+                    goalStatus: snapshot.goal?.status,
+                    failureKind: snapshot.failure?.kind,
+                    busy: snapshot.live?.busy,
+                    pendingApprovals: snapshot.approvals.filter(
+                      (item) => item.state === 'pending',
+                    ).length,
+                  }) ?? '暂未运行'}
+                  {' · '}
+                  {queueLabel}
+                </p>
+              )}
               <label className="block text-sm" htmlFor="pocket-origin">
                 远程 HTTPS 地址（可选，不含路径）
               </label>

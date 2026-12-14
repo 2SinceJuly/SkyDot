@@ -115,6 +115,7 @@ import {
 } from './durable-execution-budget.js';
 import {
   durableProgressFromLive,
+  type DurableLiveHint,
   type DurableProgress,
 } from './durable-progress.js';
 import {
@@ -331,31 +332,13 @@ export class ProductRuntimeService {
   }
   private publications = new Map<string, Promise<void>>();
   private published = new Map<string, number>();
-  private liveHints = new Map<
-    string,
-    {
-      busy: boolean;
-      partialText: string;
-      retrying: boolean;
-      tools: { name: string; status: string }[];
-      queueLength: number;
-    }
-  >();
+  private liveHints = new Map<string, DurableLiveHint>();
   /** Last committed/progressing change per Durable session. */
   private readonly progressAt = new Map<string, number>();
   /** Sessions already failed by the watchdog; retry needs a new admission. */
   private readonly stalledSessions = new Set<string>();
 
-  private publishUpdate(
-    sessionId: string,
-    live?: {
-      busy: boolean;
-      partialText: string;
-      retrying: boolean;
-      tools: { name: string; status: string }[];
-      queueLength: number;
-    },
-  ) {
+  publishUpdate(sessionId: string, live?: DurableLiveHint) {
     if (live) this.liveHints.set(sessionId, live);
     const previous = this.publications.get(sessionId) ?? Promise.resolve();
     const work = previous
@@ -623,7 +606,11 @@ export class ProductRuntimeService {
     } catch {
       return null;
     }
-    const latest = inputs.at(-1);
+    const latest = inputs
+      .reverse()
+      .find(
+        (input) => input.state !== 'failed' || !isCancelledProductInput(input),
+      );
     if (!latest || latest.state !== 'failed') return null;
     return productInputFailure(latest);
   }
@@ -1400,11 +1387,7 @@ export class ProductRuntimeService {
         const verifyTool = await authorizeTool('create_approved_artifact', api);
         const control = memberEffectControl(sessionId);
         const savedControl = control
-          ? await api.memo(
-              'skydot.member.effect-control.v1',
-              control,
-              context,
-            )
+          ? await api.memo('skydot.member.effect-control.v1', control, context)
           : undefined;
         const verifyArtifact = () => {
           verifyTool();
@@ -1978,6 +1961,7 @@ export class ProductRuntimeService {
           retrying: projected.retrying,
           tools: projected.tools.map(({ name, status }) => ({ name, status })),
           queueLength: projected.queue.length,
+          queueDigest: projected.queueDigest,
         });
       });
       this.progressAt.set(sessionId, Date.now());
@@ -2199,6 +2183,7 @@ export class ProductRuntimeService {
     this.progressAt.set(sessionId, Date.now());
     const receipt = await this.submitExisting(input, freshlyAdmitted);
     await this.publishStatus(sessionId);
+    this.publishUpdate(sessionId);
     const { broadcastNewMessage } = await import('../web.js');
     // Stable persisted ID makes a retried receipt a reconciliation, not a new message.
     // Group context is an internal native input, not another private chat.
@@ -2931,11 +2916,16 @@ export class ProductRuntimeService {
     // view may be newer; revision is an invalidation fence, not a distributed tx.
     const metadata = readProductSnapshot(() => ({
       runtime: this.authorize(sessionId, actorId),
-      inputs: listProductInputs(sessionId).map((input) => ({
-        ...input,
-        disposition: isCancelledProductInput(input) ? 'cancelled' : input.state,
-        failure: input.state === 'failed' ? productInputFailure(input) : null,
-      })),
+      inputs: listProductInputs(sessionId).map((input) => {
+        const disposition = isCancelledProductInput(input)
+          ? 'cancelled'
+          : input.state;
+        return {
+          ...input,
+          disposition,
+          failure: disposition === 'failed' ? productInputFailure(input) : null,
+        };
+      }),
       approvals: listProductApprovals(sessionId, actorId),
       mcp_approvals: listMcpApprovals(sessionId, actorId),
       device_commands: listSessionDeviceCommands(sessionId),
@@ -2959,9 +2949,10 @@ export class ProductRuntimeService {
     const activeInput = metadata.inputs.some(
       (input) => input.state === 'admitted' || input.state === 'submitted',
     );
-    const latestInput = metadata.inputs.at(-1);
     const failure =
-      latestInput?.state === 'failed' ? productInputFailure(latestInput) : null;
+      metadata.inputs
+        .filter((input) => input.disposition !== 'cancelled')
+        .at(-1)?.failure ?? null;
     this.authorize(sessionId, actorId);
     return {
       ...metadata,
@@ -3412,6 +3403,10 @@ export function startProductRuntimeService() {
 export function getProductRuntimeService() {
   if (!service) throw new Error('Product Runtime service is not initialized');
   return service;
+}
+/** A separately committed Cloud effect can invalidate an already open session. */
+export function notifyProductSessionChanged(sessionId: string) {
+  service?.publishUpdate(sessionId);
 }
 export function isDurableProductSession(sessionId: string) {
   return getProductRuntime(sessionId)?.runtime_kind === 'pi-durable';

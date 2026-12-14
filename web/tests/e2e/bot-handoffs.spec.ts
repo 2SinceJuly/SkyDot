@@ -80,9 +80,13 @@ test('formal Group UI uses actual Chief and Researcher native tasks, explicit de
     await expect(
       phone.getByRole('heading', { name: 'Native fault team', exact: true }),
     ).toBeVisible();
+    await computer
+      .getByRole('button', { name: '群聊设置', exact: true })
+      .click();
     await expect(
-      computer.getByRole('checkbox', { name: /作为 Bot 任务/ }),
+      computer.getByRole('checkbox', { name: '发送消息时让 Dot 回复' }),
     ).toBeChecked();
+    await computer.getByRole('button', { name: '关闭群聊设置' }).click();
     await computer
       .getByLabel('群聊消息', { exact: true })
       .fill('Prepare a bounded research plan.');
@@ -103,6 +107,7 @@ test('formal Group UI uses actual Chief and Researcher native tasks, explicit de
     await computer
       .getByRole('button', { name: '群聊设置', exact: true })
       .click();
+    await computer.getByText('文件与工具（高级）', { exact: true }).click();
     await computer.getByText('授权 Bot 执行', { exact: true }).click();
     await computer
       .getByLabel('执行授权 Bot')

@@ -16,6 +16,7 @@ import {
 import { ProductRuntimeConflict } from '../personal-agent/product-runtime-store.js';
 import { cloudStopPolicy } from '../personal-agent/cloud-lifecycle.js';
 import { cloudTool } from '../personal-agent/cloud-tools.js';
+import { notifyProductSessionChanged } from '../personal-agent/product-runtime.js';
 import { BotGroupError } from '../bot-groups/protocol.js';
 const routes = new Hono();
 routes.use('*', async (c, next) => {
@@ -54,8 +55,11 @@ routes.all('*', async (c) => {
       return c.json(await cloudResult(scope, objectId, JSON.parse(raw)));
     if (operation === 'controls' && !requestId && extra.length === 0)
       return c.json(await cloudControlPolicy(scope, objectId, JSON.parse(raw)));
-    if (operation === 'tools' && !requestId && extra.length === 0)
-      return c.json(await cloudTool(scope, objectId, JSON.parse(raw)));
+    if (operation === 'tools' && !requestId && extra.length === 0) {
+      const result = await cloudTool(scope, objectId, JSON.parse(raw));
+      notifyProductSessionChanged(scope.session_id);
+      return c.json(result);
+    }
     if (operation === 'model' && requestId && extra.length === 0)
       return await proxyCloudModel(
         scope,

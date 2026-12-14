@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { wsManager } from '../../api/ws';
 import { useAuthStore } from '../../stores/auth';
@@ -115,6 +115,10 @@ function readProgress(event: { progress?: unknown }): DurableProgress | null {
     pendingApprovals: Number.isFinite(progress.pendingApprovals)
       ? Number(progress.pendingApprovals)
       : 0,
+    queueDigest:
+      typeof progress.queueDigest === 'string'
+        ? progress.queueDigest
+        : undefined,
     failure: readFailure(progress.failure),
   };
 }
@@ -135,12 +139,14 @@ export function useDurableControl(
     reconnecting: boolean;
   }>({ key, snapshot: null, progress: null, error: '', reconnecting: false });
   const refreshRef = useRef<() => Promise<void>>(async () => {});
+  const refreshCurrent = useCallback(() => refreshRef.current(), []);
   useEffect(() => {
     let alive = true;
     let inflight: Promise<void> | null = null;
     let dirty = false;
     let connectionGeneration = 0;
     let expected: { epoch: string; revision: number } | null = null;
+    let lastControlState: string | undefined;
     setState({
       key,
       snapshot: null,
@@ -236,6 +242,17 @@ export function useDurableControl(
             progress,
             error: '',
           }));
+        // A live hint carries no queue rows or actionable approvals. Fetch their
+        // authoritative records on a transition, while streaming text stays local.
+        const controls = JSON.stringify([
+          progress.executionState,
+          progress.pendingApprovals,
+          progress.queueDigest,
+        ]);
+        if (controls !== lastControlState) {
+          lastControlState = controls;
+          visible();
+        }
         return;
       }
       visible();
@@ -243,6 +260,7 @@ export function useDurableControl(
     const offConnected = wsManager.on('connected', () => {
       connectionGeneration++;
       expected = null;
+      lastControlState = undefined;
       if (alive) setState((current) => ({ ...current, reconnecting: false }));
       visible();
     });
@@ -283,6 +301,6 @@ export function useDurableControl(
     progress: state.key === key ? state.progress : null,
     error: state.key === key ? state.error : '',
     reconnecting: state.key === key ? state.reconnecting : false,
-    refresh: () => refreshRef.current(),
+    refresh: refreshCurrent,
   };
 }

@@ -1351,21 +1351,22 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                   onSend={(content) => {
                     handleActiveAgentSend(content);
                   }}
-                />
-                {activeAgent?.runtime_kind === 'pi-durable' && (
-                  <DurableInlineStatus
-                    key={activeAgentTab}
-                    jid={groupJid}
-                    sessionId={activeAgentTab}
-                    dotName={agentProfileLabel}
-                    onContinue={() => {
-                      void handleActiveAgentSend('继续');
-                    }}
-                    onRetry={() => {
-                      void handleActiveAgentSend('重试');
-                    }}
-                  />
-                )}
+                >
+                  {activeAgent?.runtime_kind === 'pi-durable' && (
+                    <DurableInlineStatus
+                      key={activeAgentTab}
+                      jid={groupJid}
+                      sessionId={activeAgentTab}
+                      dotName={agentProfileLabel}
+                      onContinue={() => {
+                        void handleActiveAgentSend('继续');
+                      }}
+                      onRetry={() => {
+                        void handleActiveAgentSend('重试');
+                      }}
+                    />
+                  )}
+                </MessageList>
                 <ConversationDock>
                   <MessageInput
                     onSend={handleActiveAgentSend}
@@ -1421,8 +1422,9 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                   agentAvatarShape={group?.agent_profile_avatar_shape}
                   interactionMode={interactionMode}
                   onSend={(content) => handleSend(content)}
-                />
-                <MainComputerApprovals key={groupJid} jid={groupJid} />
+                >
+                  <MainComputerApprovals key={groupJid} jid={groupJid} />
+                </MessageList>
                 <ConversationDock>
                   <MessageInput
                     onSend={handleSend}

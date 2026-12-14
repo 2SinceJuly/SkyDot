@@ -84,6 +84,8 @@ test('SkyDot applies the canonical design and preserves a renamed default Dot ac
             const value = (key: string) => css.getPropertyValue(key).trim();
             return {
               bg: value('--bg'),
+              renderedBackground: getComputedStyle(document.body)
+                .backgroundColor,
               accent: value('--accent'),
               control: value('--radius-control'),
               compact: value('--radius-compact'),
@@ -94,10 +96,12 @@ test('SkyDot applies the canonical design and preserves a renamed default Dot ac
             };
           });
           expect(style).toEqual({
-            bg: theme === 'light' ? '#ffffff' : '#111318',
-            accent: theme === 'light' ? '#1456f0' : '#8fb1ff',
+            bg: theme === 'light' ? '#ffffff' : '#111110',
+            renderedBackground:
+              theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(17, 17, 16)',
+            accent: theme === 'light' ? '#4b6f5a' : '#8ee5a1',
             control: '8px',
-            compact: '13px',
+            compact: '12px',
             surface: '20px',
             motion: 150,
           });
@@ -115,7 +119,7 @@ test('SkyDot applies the canonical design and preserves a renamed default Dot ac
             await expect(
               page
                 .getByRole('navigation', { name: '桌面导航' })
-                .getByRole('link', { name: '小点', exact: true }),
+                .getByRole('link', { name: /^小点(?:\s|$)/ }),
             ).toBeVisible();
           await page
             .getByRole('button', { name: '提及 Dot', exact: true })

@@ -33,7 +33,9 @@ export function DurableInlineStatus({
       (snapshot?.mcp_approvals ?? []).filter((row) => row.state === 'pending')
         .length;
   const busy = progress?.busy ?? snapshot?.live?.busy ?? false;
-  const latestInput = snapshot?.inputs?.at(-1);
+  const latestInput = snapshot?.inputs
+    ?.filter((input) => input.disposition !== 'cancelled')
+    .at(-1);
   const sourceFailure = progress
     ? (progress.failure ?? null)
     : (snapshot?.failure ??
@@ -49,6 +51,8 @@ export function DurableInlineStatus({
   const line = durableStatusLine({
     dotName,
     executionState,
+    goalStatus: snapshot?.goal?.status,
+    failureKind: failure?.kind,
     busy,
     retrying: progress?.retrying ?? snapshot?.live?.retrying,
     pendingApprovals,
