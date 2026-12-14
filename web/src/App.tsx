@@ -6,7 +6,9 @@ import {
   createHashRouter,
   createRoutesFromElements,
 } from 'react-router-dom';
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
+import { useAuthStore } from './stores/auth';
+import { readShareDraft } from './features/pocket/share-draft';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SetupPage } from './pages/SetupPage';
@@ -41,6 +43,11 @@ if (
 ) {
   void loadChatPage();
 }
+const ShareTargetPage = lazy(() =>
+  import('./pages/ShareTargetPage').then((m) => ({
+    default: m.ShareTargetPage,
+  })),
+);
 const BotsPage = lazy(() =>
   import('./pages/BotsPage').then((m) => ({ default: m.BotsPage })),
 );
@@ -112,8 +119,32 @@ function AgentProfilesRouteFallback() {
   );
 }
 
+function ResumeIncomingShare({ children }: { children: ReactNode }) {
+  const user = useAuthStore((s) => s.user);
+  const setup = useAuthStore((s) => s.setupStatus);
+  const draft = readShareDraft();
+  if (
+    user &&
+    !user.must_change_password &&
+    !(user.role === 'admin' && setup?.needsSetup) &&
+    draft?.awaitingAuth &&
+    (!draft.owner || draft.owner === user.id)
+  )
+    return <Navigate to="/share" replace />;
+  return children;
+}
+
 const appRoutes = createRoutesFromElements(
   <>
+    {/* Capture the current tab's incoming share before authentication redirects. */}
+    <Route
+      path="/share"
+      element={
+        <Suspense fallback={null}>
+          <ShareTargetPage />
+        </Suspense>
+      }
+    />
     {/* Public Routes */}
     <Route path="/login" element={<LoginPage />} />
     <Route path="/register" element={<RegisterPage />} />
@@ -130,7 +161,9 @@ const appRoutes = createRoutesFromElements(
       path="/setup/channels"
       element={
         <AuthGuard>
-          <SetupChannelsPage />
+          <ResumeIncomingShare>
+            <SetupChannelsPage />
+          </ResumeIncomingShare>
         </AuthGuard>
       }
     />
@@ -139,7 +172,9 @@ const appRoutes = createRoutesFromElements(
     <Route
       element={
         <AuthGuard>
-          <AppLayout />
+          <ResumeIncomingShare>
+            <AppLayout />
+          </ResumeIncomingShare>
         </AuthGuard>
       }
     >

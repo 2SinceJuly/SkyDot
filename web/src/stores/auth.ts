@@ -1,4 +1,8 @@
 import { create } from 'zustand';
+import {
+  bindShareOwner,
+  writeShareDraft,
+} from '../features/pocket/share-draft';
 import { api, apiFetch } from '../api/client';
 import { clearMessageSnapshotCache } from '../utils/messageSnapshotCache';
 import { useUsageStore } from './usage';
@@ -151,6 +155,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   logout: async () => {
     await api.post('/api/auth/logout');
+    writeShareDraft(null);
     // Clear AFTER server-side session invalidation so the next user on this
     // device cannot see this user's message snapshots.
     useUsageStore.getState().reset();
@@ -333,3 +338,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     return user.permissions.includes(permission);
   },
 }));
+
+useAuthStore.subscribe((state, previous) => {
+  if (state.user && state.user.id !== previous.user?.id) {
+    bindShareOwner(state.user.id);
+  }
+});
