@@ -1892,7 +1892,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
         attachments?: Array<{ type: 'image'; data: string; mimeType: string }>;
         followUpBehavior: FollowUpMode;
         expectedAgentProfileId?: string;
-        requestId?: string;
       } = { chatJid: jid, content, followUpBehavior };
       if (expectedAgentProfileId)
         body.expectedAgentProfileId = expectedAgentProfileId;
@@ -1920,12 +1919,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
       ): d is ClearedResponse =>
         d.success === true && 'cleared' in d && d.cleared === true;
 
-      const receipt = await pendingInputRequest(
-        useAuthStore.getState().user?.id ?? '',
-        { chatJid: jid, content, followUpBehavior },
-      );
-      body.requestId = receipt.requestId;
-      const data = await api.post<MessageCreateResponse>('/api/messages', body);
+      const owner = useAuthStore.getState().user?.id ?? '';
+      const exactInput = { kind: 'workspace-main', ...body };
+      const previousInput = { chatJid: jid, content, followUpBehavior };
+      let receipt = await pendingInputRequest(owner, exactInput, previousInput);
+      const post = () =>
+        api.post<MessageCreateResponse>('/api/messages', {
+          ...body,
+          requestId: receipt.requestId,
+        });
+      let data: MessageCreateResponse;
+      try {
+        data = await post();
+      } catch (failure) {
+        // Older clients keyed only the text. A committed, different payload
+        // is the sole case in which a new key is safe. Keep the original
+        // receipt available to its original draft.
+        const error = failure as { status?: number; body?: { code?: string } };
+        if (
+          !receipt.usesLegacy ||
+          error.status !== 409 ||
+          error.body?.code !== 'WEB_INPUT_CHANGED' ||
+          useAuthStore.getState().user?.id !== owner
+        )
+          throw failure;
+        receipt = await pendingInputRequest(owner, exactInput);
+        data = await post();
+      }
       if (!data.success) {
         // Server returned non-success payload — surface as a send failure so caller can retain input.
         const msg = '服务器返回失败，请重试';
@@ -3601,9 +3621,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // Apply saved conversation order from localStorage (only to conversations)
         let orderedAgents = visibleAgents;
         try {
-          const savedOrder = localStorage.getItem(
-            `skydot-agent-order-${jid}`,
-          );
+          const savedOrder = localStorage.getItem(`skydot-agent-order-${jid}`);
           if (savedOrder) {
             const ids: string[] = JSON.parse(savedOrder);
             const conversations = visibleAgents.filter(

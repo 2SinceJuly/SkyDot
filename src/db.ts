@@ -83,6 +83,8 @@ import {
 import {
   bindChannelReliabilityDatabase,
   createChannelReliabilitySchema,
+  recordChannelInbox,
+  transitionChannelInbox,
 } from './channel-reliability-store.js';
 import {
   bindWorkspaceMemoryDatabase,
@@ -2822,6 +2824,81 @@ export function storeMessageDirect(
     meta?.deliveryUpdatedAt ?? null,
   );
   return effectiveMsgId;
+}
+
+export interface WebInputReceipt {
+  messageId: string;
+  timestamp: string;
+  disposition: 'started' | 'queued' | 'steered';
+  runId?: string;
+}
+
+export interface WebInputRequest {
+  key: string;
+  digest: string;
+  inboxId?: string;
+}
+
+/** The ordinary chat runner reads messages on startup. Commit its input and
+ * the authenticated HTTP receipt together before broadcasting or scheduling. */
+export function commitWebInputOnce(
+  request: WebInputRequest,
+  chatJid: string,
+  sender: string,
+  receipt: WebInputReceipt,
+  write: () => void,
+):
+  | ({ ok: true } & WebInputReceipt)
+  | { ok: false; status: 409; error: string; code?: 'WEB_INPUT_CHANGED' }
+  | undefined {
+  return db.transaction(() => {
+    const payload = { digest: request.digest, receipt };
+    const { created, item } = recordChannelInbox({
+      provider: 'web-chat',
+      accountId: sender,
+      externalMessageId: request.key,
+      sourceJid: chatJid,
+      normalizedPayload: payload,
+      now: receipt.timestamp,
+    });
+    if (!created) {
+      const saved = item.normalizedPayload as typeof payload | null;
+      if (
+        item.sourceJid !== chatJid ||
+        saved?.digest !== request.digest ||
+        !saved.receipt ||
+        item.status !== 'processed'
+      ) {
+        return {
+          ok: false as const,
+          status: 409 as const,
+          ...(item.status === 'processed' &&
+          saved?.receipt &&
+          typeof saved.digest === 'string' &&
+          saved.digest !== request.digest
+            ? { code: 'WEB_INPUT_CHANGED' as const }
+            : {}),
+          error: '该请求标识已处理，参数不同或回执已过期。',
+        };
+      }
+      return { ok: true as const, ...saved.receipt };
+    }
+    write();
+    if (!transitionChannelInbox(item.id, 'received', 'processed'))
+      throw new Error('Chat receipt could not be committed');
+    request.inboxId = item.id;
+    return undefined;
+  })();
+}
+
+export function finalizeWebInputReceipt(
+  request: WebInputRequest,
+  receipt: WebInputReceipt,
+): void {
+  if (request.inboxId)
+    transitionChannelInbox(request.inboxId, 'processed', 'processed', {
+      normalizedPayload: { digest: request.digest, receipt },
+    });
 }
 
 /** Commit an answer and its optional local projection in the same transaction.

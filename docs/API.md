@@ -137,6 +137,10 @@ Public：
 - `GET /api/follow-ups`
 - `POST /api/follow-ups/:messageId/action`
 
+普通主对话和子对话的 `POST /api/messages` 可使用 `requestId` 或 `Idempotency-Key`。同一账号应在丢失确认时重用原标识及参数，服务将返回原消息 ID。同一标识更改目标、内容、附件或排队方式会返回 409。主动再次发送相同内容时使用新标识。回执保存参数摘要；若部署清理了回执内容，先查阅对话再决定是否另发。
+
+服务器确认旧标识对应另一份已提交的参数时，409 带有 `WEB_INPUT_CHANGED`。浏览器用它恢复升级前的未确认草稿，换图或更换接收者后的输入可单独提交。回执内容已清理时继续保留原标识。
+
 `POST /api/messages` 可以携带 Web 附件和 Runtime Session 标识。`/clear` 会进入与
 `reset-session` 相同的 owner 级破坏性检查。
 
