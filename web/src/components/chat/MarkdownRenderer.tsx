@@ -205,7 +205,7 @@ function CodeBlock({
 
   if (isBlock) {
     return (
-      <div className="relative group my-4 overflow-hidden">
+      <div data-read-aloud-skip className="relative group my-4 overflow-hidden">
         <div className="absolute right-2 top-2 opacity-70 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity">
           <button
             onClick={handleCopy}
