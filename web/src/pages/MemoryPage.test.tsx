@@ -12,6 +12,11 @@ const mocks = vi.hoisted(() => ({
   apiFetch: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  downloadTextFile: vi.fn(),
+}));
+
+vi.mock('../utils/download', () => ({
+  downloadTextFile: mocks.downloadTextFile,
 }));
 
 vi.mock('../api/client', () => ({
@@ -366,6 +371,12 @@ describe('Workspace Memory v2 page', () => {
     expect(container!.textContent).toContain('当前服务端 revision 3');
     expect(container!.textContent).toContain('store revision 9');
     expect(textarea!.value).toBe('我的本地 CAS 草稿');
+    buttonWithText('下载已保存的 Markdown').click();
+    expect(mocks.downloadTextFile).toHaveBeenCalledWith(
+      `# ${item.title}\n\n${item.content}`,
+      `记忆-${item.title}.md`,
+      'text/markdown;charset=utf-8',
+    );
     expect(mocks.patch).toHaveBeenCalledWith(
       '/api/memory/workspaces/workspace%3Aalpha/items/memory-1',
       expect.objectContaining({
