@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Loader2, Sparkles, X, SlidersHorizontal } from 'lucide-react';
+import {
+  CalendarDays,
+  Loader2,
+  Sparkles,
+  X,
+  SlidersHorizontal,
+} from 'lucide-react';
+import { CalendarInvitation } from './CalendarInvitation';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -39,7 +46,7 @@ interface CreateTaskFormProps {
   isAdmin?: boolean;
 }
 
-type CreateMode = 'ai' | 'manual';
+type CreateMode = 'ai' | 'manual' | 'calendar';
 const MODAL_SELECT_CONTENT_CLASS = 'z-[11020]';
 
 export function CreateTaskForm({
@@ -65,6 +72,8 @@ export function CreateTaskForm({
   const [intervalNumber, setIntervalNumber] = useState('');
   const [intervalUnit, setIntervalUnit] = useState('60000');
   const [onceDateTime, setOnceDateTime] = useState('');
+  // datetime-local cannot distinguish the two 01:30s at the end of DST.
+  const [invitedReminder, setInvitedReminder] = useState<number | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
 
@@ -287,7 +296,7 @@ export function CreateTaskForm({
       if (!onceDateTime) {
         newErrors.scheduleValue = '请选择执行时间';
       } else {
-        const date = new Date(onceDateTime);
+        const date = new Date(invitedReminder ?? onceDateTime);
         if (Number.isNaN(date.getTime()) || date.getTime() <= Date.now()) {
           newErrors.scheduleValue = '请选择未来时间';
         }
@@ -306,7 +315,9 @@ export function CreateTaskForm({
         parseInt(intervalNumber, 10) * parseInt(intervalUnit, 10),
       );
     } else if (formData.scheduleType === 'once') {
-      finalScheduleValue = new Date(onceDateTime).toISOString();
+      finalScheduleValue = new Date(
+        invitedReminder ?? onceDateTime,
+      ).toISOString();
     }
     setSubmitting(true);
     // Clear any lingering store error so we can detect whether this submit failed.
@@ -422,7 +433,46 @@ export function CreateTaskForm({
             <SlidersHorizontal className="w-4 h-4" />
             手动配置
           </button>
+          <button
+            type="button"
+            onClick={() => setMode('calendar')}
+            className={cn(
+              'flex flex-1 items-center justify-center gap-2 px-2 py-3 text-sm font-medium',
+              mode === 'calendar'
+                ? 'border-b-2 border-primary bg-brand-50/50 text-primary'
+                : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+            )}
+          >
+            <CalendarDays className="size-4" />
+            日历邀请
+          </button>
         </div>
+
+        {mode === 'calendar' && (
+          <CalendarInvitation
+            onChoose={(prompt, reminder) => {
+              const date = new Date(reminder);
+              const local = new Date(
+                reminder - date.getTimezoneOffset() * 60_000,
+              )
+                .toISOString()
+                .slice(0, 16);
+              setFormData((previous) => ({
+                ...previous,
+                executionType: 'agent',
+                scriptCommand: '',
+                scheduleType: 'once',
+                scheduleValue: '',
+                prompt,
+              }));
+              setOnceDateTime(local);
+              setInvitedReminder(reminder);
+              setNotifyChannels([]);
+              setErrors({});
+              setMode('manual');
+            }}
+          />
+        )}
 
         {/* AI Mode */}
         {mode === 'ai' && (
@@ -622,6 +672,7 @@ export function CreateTaskForm({
                 onValueChange={(value) => {
                   setIntervalNumber('');
                   setOnceDateTime('');
+                  setInvitedReminder(null);
                   setFormData({
                     ...formData,
                     scheduleType: value as 'cron' | 'interval' | 'once',
@@ -709,7 +760,10 @@ export function CreateTaskForm({
                   <Input
                     type="datetime-local"
                     value={onceDateTime}
-                    onChange={(e) => setOnceDateTime(e.target.value)}
+                    onChange={(e) => {
+                      setInvitedReminder(null);
+                      setOnceDateTime(e.target.value);
+                    }}
                     className={cn(errors.scheduleValue && 'border-red-500')}
                   />
                   <p className="mt-1 text-xs text-muted-foreground">
