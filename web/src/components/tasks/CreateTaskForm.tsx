@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Loader2, Sparkles, X, SlidersHorizontal } from 'lucide-react';
+import {
+  CalendarDays,
+  Loader2,
+  Sparkles,
+  X,
+  SlidersHorizontal,
+} from 'lucide-react';
+import { CalendarInvitation } from './CalendarInvitation';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -23,11 +30,14 @@ import { useTasksStore } from '../../stores/tasks';
 import { useGroupsStore } from '../../stores/groups';
 import { formatGroupLabel } from '../settings/channel-meta';
 
+import { TaskTimezoneField } from './TaskTimezoneField';
+
 interface CreateTaskFormProps {
   onSubmit: (data: {
     prompt: string;
     scheduleType: 'cron' | 'interval' | 'once';
     scheduleValue: string;
+    scheduleTimezone?: string;
     executionType: 'agent' | 'script';
     executionMode?: 'host' | 'container';
     scriptCommand: string;
@@ -39,7 +49,7 @@ interface CreateTaskFormProps {
   isAdmin?: boolean;
 }
 
-type CreateMode = 'ai' | 'manual';
+type CreateMode = 'ai' | 'manual' | 'calendar';
 const MODAL_SELECT_CONTENT_CLASS = 'z-[11020]';
 
 export function CreateTaskForm({
@@ -54,6 +64,7 @@ export function CreateTaskForm({
   const [aiSubmitting, setAiSubmitting] = useState(false);
 
   // --- Manual mode state ---
+  const [scheduleTimezone, setScheduleTimezone] = useState('');
   const [formData, setFormData] = useState({
     prompt: '',
     scheduleType: 'cron' as 'cron' | 'interval' | 'once',
@@ -65,6 +76,8 @@ export function CreateTaskForm({
   const [intervalNumber, setIntervalNumber] = useState('');
   const [intervalUnit, setIntervalUnit] = useState('60000');
   const [onceDateTime, setOnceDateTime] = useState('');
+  // datetime-local cannot distinguish the two 01:30s at the end of DST.
+  const [invitedReminder, setInvitedReminder] = useState<number | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
 
@@ -83,6 +96,10 @@ export function CreateTaskForm({
   const groups = useGroupsStore((s) => s.groups);
   const adminHostOnlyMode = useGroupsStore((s) => s.adminHostOnlyMode);
   const loadGroups = useGroupsStore((s) => s.loadGroups);
+
+  useEffect(() => {
+    if (mode !== 'manual') setScheduleTimezone('');
+  }, [mode]);
 
   useEffect(() => {
     if (Object.keys(groupNames).length === 0) {
@@ -283,11 +300,15 @@ export function CreateTaskForm({
         if (isNaN(num) || num <= 0)
           newErrors.scheduleValue = '间隔必须是正整数';
       }
-    } else if (formData.scheduleType === 'once') {
+    } else if (
+      formData.scheduleType === 'once' &&
+      (!onceDateTime || !scheduleTimezone.trim())
+    ) {
+      // The host validates named wall times using the selected region's clock.
       if (!onceDateTime) {
         newErrors.scheduleValue = '请选择执行时间';
       } else {
-        const date = new Date(onceDateTime);
+        const date = new Date(invitedReminder ?? onceDateTime);
         if (Number.isNaN(date.getTime()) || date.getTime() <= Date.now()) {
           newErrors.scheduleValue = '请选择未来时间';
         }
@@ -301,12 +322,16 @@ export function CreateTaskForm({
     e.preventDefault();
     if (!validateForm()) return;
     let finalScheduleValue = formData.scheduleValue;
-    if (formData.scheduleType === 'interval') {
+    if (formData.scheduleType === 'once' && scheduleTimezone.trim()) {
+      finalScheduleValue = onceDateTime;
+    } else if (formData.scheduleType === 'interval') {
       finalScheduleValue = String(
         parseInt(intervalNumber, 10) * parseInt(intervalUnit, 10),
       );
     } else if (formData.scheduleType === 'once') {
-      finalScheduleValue = new Date(onceDateTime).toISOString();
+      finalScheduleValue = new Date(
+        invitedReminder ?? onceDateTime,
+      ).toISOString();
     }
     setSubmitting(true);
     // Clear any lingering store error so we can detect whether this submit failed.
@@ -316,6 +341,10 @@ export function CreateTaskForm({
         prompt: formData.prompt,
         scheduleType: formData.scheduleType,
         scheduleValue: finalScheduleValue,
+        scheduleTimezone:
+          formData.scheduleType === 'interval'
+            ? undefined
+            : scheduleTimezone.trim() || undefined,
         executionType: formData.executionType,
         executionMode: executionModeExplicit
           ? formData.executionMode
@@ -422,7 +451,46 @@ export function CreateTaskForm({
             <SlidersHorizontal className="w-4 h-4" />
             手动配置
           </button>
+          <button
+            type="button"
+            onClick={() => setMode('calendar')}
+            className={cn(
+              'flex flex-1 items-center justify-center gap-2 px-2 py-3 text-sm font-medium',
+              mode === 'calendar'
+                ? 'border-b-2 border-primary bg-brand-50/50 text-primary'
+                : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+            )}
+          >
+            <CalendarDays className="size-4" />
+            日历邀请
+          </button>
         </div>
+
+        {mode === 'calendar' && (
+          <CalendarInvitation
+            onChoose={(prompt, reminder) => {
+              const date = new Date(reminder);
+              const local = new Date(
+                reminder - date.getTimezoneOffset() * 60_000,
+              )
+                .toISOString()
+                .slice(0, 16);
+              setFormData((previous) => ({
+                ...previous,
+                executionType: 'agent',
+                scriptCommand: '',
+                scheduleType: 'once',
+                scheduleValue: '',
+                prompt,
+              }));
+              setOnceDateTime(local);
+              setInvitedReminder(reminder);
+              setNotifyChannels([]);
+              setErrors({});
+              setMode('manual');
+            }}
+          />
+        )}
 
         {/* AI Mode */}
         {mode === 'ai' && (
@@ -622,6 +690,7 @@ export function CreateTaskForm({
                 onValueChange={(value) => {
                   setIntervalNumber('');
                   setOnceDateTime('');
+                  setInvitedReminder(null);
                   setFormData({
                     ...formData,
                     scheduleType: value as 'cron' | 'interval' | 'once',
@@ -639,6 +708,18 @@ export function CreateTaskForm({
                 </SelectContent>
               </Select>
             </div>
+
+            {formData.scheduleType !== 'interval' && (
+              <TaskTimezoneField
+                value={scheduleTimezone}
+                onChange={setScheduleTimezone}
+                fallback={
+                  formData.scheduleType === 'once'
+                    ? '本机时区'
+                    : '服务端默认时区'
+                }
+              />
+            )}
 
             {/* Schedule Value */}
             <div>
@@ -660,7 +741,7 @@ export function CreateTaskForm({
                     placeholder="例如: 0 9 * * * (每天 9 点)"
                   />
                   <p className="mt-1 text-xs text-muted-foreground">
-                    格式: 分 时 日 月 星期（北京时间 UTC+8）。常用:{' '}
+                    格式：分 时 日 月 星期。常用：{' '}
                     <code className="bg-muted px-1 rounded">*/5 * * * *</code>{' '}
                     每5分钟,{' '}
                     <code className="bg-muted px-1 rounded">0 9 * * 1-5</code>{' '}
@@ -709,7 +790,10 @@ export function CreateTaskForm({
                   <Input
                     type="datetime-local"
                     value={onceDateTime}
-                    onChange={(e) => setOnceDateTime(e.target.value)}
+                    onChange={(e) => {
+                      setInvitedReminder(null);
+                      setOnceDateTime(e.target.value);
+                    }}
                     className={cn(errors.scheduleValue && 'border-red-500')}
                   />
                   <p className="mt-1 text-xs text-muted-foreground">

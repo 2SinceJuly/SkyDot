@@ -166,6 +166,54 @@ describe('database upgrade safety gate', () => {
       backupCountAfterRetry,
     );
   });
+
+  test('takes a v107 backup and leaves all existing logins opted out', () => {
+    const tables = [
+      'web_push_receipts',
+      'web_push_dots',
+      'web_push_devices',
+      'web_push_keys',
+      'web_push_enrollment_limits',
+    ];
+    db.initDatabase();
+    db.closeDatabase();
+    const old = new Database(dbPath);
+    for (const table of tables) old.exec('DROP TABLE ' + table);
+    old
+      .prepare("UPDATE router_state SET value='107' WHERE key='schema_version'")
+      .run();
+    old
+      .prepare('INSERT OR REPLACE INTO router_state VALUES(?,?)')
+      .run('fixture_v107', 'preserved');
+    old.close();
+    process.env.SKYDOT_MIGRATION_BACKUP_DIR = migrationBackups;
+    db.initDatabase();
+    expect(db.getRouterState('fixture_v107')).toBe('preserved');
+    expect(db.getRouterState('schema_version')).toBe(
+      String(db.CURRENT_SCHEMA_VERSION),
+    );
+    db.closeDatabase();
+    const backups = fs
+      .readdirSync(migrationBackups)
+      .filter((name) => name.startsWith('messages-v107-to-'));
+    expect(backups).toHaveLength(1);
+    const copy = new Database(path.join(migrationBackups, backups[0]), {
+      readonly: true,
+    });
+    const head = new Database(dbPath, { readonly: true });
+    try {
+      for (const table of tables) {
+        expect(tableExists(copy, table)).toBe(false);
+        expect(
+          head.prepare('SELECT count(*) AS n FROM ' + table).get(),
+        ).toEqual({ n: 0 });
+      }
+      expect(head.pragma('foreign_key_check')).toEqual([]);
+    } finally {
+      copy.close();
+      head.close();
+    }
+  });
 });
 
 describe('schema version head', () => {
@@ -193,6 +241,9 @@ describe('schema version head', () => {
     // v104-v105 add scoped Group feedback and score exports.
     // v106 binds an observed trace to the committed native answer, preserving legacy rows.
     // v107 stores a sanitized terminal failure on Durable product inputs.
-    expect(db.CURRENT_SCHEMA_VERSION).toBe(107);
+    // v108 adds opt-in Web Push registrations for individual Dot completions.
+    // v109 adds a nullable IANA zone to task definitions and retains existing cursors.
+    // v110 adds live, owner-checked conversation citations for confirmed tasks.
+    expect(db.CURRENT_SCHEMA_VERSION).toBe(110);
   });
 });

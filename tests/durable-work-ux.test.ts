@@ -383,6 +383,17 @@ test('work rail items do not light up together when goals are off', () => {
   ).toBe('Mini · 等你确认');
   expect(durableInputNeedsAction({ state: 'failed' })).toBe(true);
   expect(durableInputNeedsAction({ state: 'completed' })).toBe(false);
+  expect(
+    durableInputNeedsAction({ state: 'failed', disposition: 'cancelled' }),
+  ).toBe(false);
+  expect(
+    durableStatusLine({
+      dotName: 'Mini',
+      executionState: 'active',
+      busy: true,
+      goalStatus: 'waiting_for_device',
+    }),
+  ).toBe('Mini · 等待设备');
 });
 
 test('a settled snapshot is idle, not active, after a successful run', () => {

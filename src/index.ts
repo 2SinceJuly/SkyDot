@@ -181,6 +181,7 @@ import {
   deleteMessagesForChatJid,
   storeMessageDirect,
   commitMessageWithOptionalProjection,
+  commitConversationAnswer,
   storeScheduledGroupPromptAndCompleteRun,
   storeScheduledGroupWorkspaceResultAndFinalize,
   updateLatestMessageTokenUsage,
@@ -496,6 +497,7 @@ import {
   resolveTerminalScheduledGroupPromptRun,
   scheduledGroupPromptMessageId,
 } from './task-scheduler.js';
+import { taskTimezone } from './task-timezone.js';
 import { getMergedTaskRunHistory } from './task-run-history.js';
 import { findDuplicateActiveAgentTask } from './task-definition-fingerprint.js';
 import {
@@ -9684,6 +9686,7 @@ async function runAgent(
       prompt: t.prompt,
       schedule_type: t.schedule_type,
       schedule_value: t.schedule_value,
+      schedule_timezone: t.schedule_timezone,
       status: t.status,
       next_run: t.next_run,
     })),
@@ -11745,6 +11748,7 @@ async function processTaskIpc(
     prompt?: string;
     schedule_type?: string;
     schedule_value?: string;
+    schedule_timezone?: string | null;
     context_mode?: string;
     execution_type?: string;
     execution_mode?: string;
@@ -11848,9 +11852,14 @@ async function processTaskIpc(
   const ipcActorCanAccessGroupJid = (targetJid: string): boolean =>
     canIpcActorAccessGroup(sourceGroup, targetJid, taskAclDeps);
   const ipcActorCanManageTask = (task: {
+    id: string;
+    execution_type: string;
     group_folder: string;
     chat_jid: string;
-  }): boolean => canIpcActorManageTask(sourceGroup, task, taskAclDeps);
+  }): boolean =>
+    !task.id.startsWith('builtin-') &&
+    task.execution_type !== 'builtin' &&
+    canIpcActorManageTask(sourceGroup, task, taskAclDeps);
 
   const requireAgentBuilderActor = (): AgentBuilderActor => {
     const ownerId = sourceGroupEntry?.created_by;
@@ -12795,10 +12804,13 @@ async function processTaskIpc(
         const scheduleType = data.schedule_type as 'cron' | 'interval' | 'once';
 
         let nextRun: string;
+        let timezone: string | null;
         try {
+          timezone = taskTimezone(data.schedule_timezone);
           nextRun = computeNextRunForSchedule(
             scheduleType,
             data.schedule_value,
+            timezone,
           );
         } catch (err) {
           failSchedule(err instanceof Error ? err.message : 'Invalid schedule');
@@ -12855,6 +12867,7 @@ async function processTaskIpc(
           prompt: data.prompt || '',
           schedule_type: scheduleType,
           schedule_value: data.schedule_value,
+          schedule_timezone: timezone,
           context_mode: contextMode,
           execution_type: execType,
           execution_mode: executionMode,
@@ -12871,6 +12884,7 @@ async function processTaskIpc(
             success: true,
             taskId: dupExisting.id,
             nextRun: dupExisting.next_run,
+            schedule_timezone: dupExisting.schedule_timezone,
             duplicate: true,
           });
           break;
@@ -12897,6 +12911,7 @@ async function processTaskIpc(
           prompt: data.prompt || '',
           schedule_type: scheduleType,
           schedule_value: data.schedule_value,
+          schedule_timezone: timezone,
           context_mode: contextMode,
           execution_type: execType,
           execution_mode: executionMode,
@@ -12916,6 +12931,7 @@ async function processTaskIpc(
           success: true,
           taskId,
           nextRun,
+          schedule_timezone: timezone,
         });
       } else {
         failSchedule('Missing schedule_type, schedule_value, or target group.');
@@ -13030,6 +13046,8 @@ async function processTaskIpc(
               patch.next_run = computeNextRunForTaskResume(
                 task.schedule_type,
                 task.schedule_value,
+                undefined,
+                task.schedule_timezone,
               );
             } catch (err) {
               writeTaskResult(tasksDir, 'resume_task', data.requestId, {
@@ -13280,7 +13298,8 @@ async function processTaskIpc(
       let updatedNextRun = task.next_run;
       if (
         data.schedule_type !== undefined ||
-        data.schedule_value !== undefined
+        data.schedule_value !== undefined ||
+        data.schedule_timezone !== undefined
       ) {
         const newType = (data.schedule_type ?? task.schedule_type) as
           | 'cron'
@@ -13288,7 +13307,18 @@ async function processTaskIpc(
           | 'once';
         const newValue = data.schedule_value ?? task.schedule_value;
         try {
-          updatedNextRun = computeNextRunForSchedule(newType, newValue);
+          patch.schedule_timezone = taskTimezone(
+            data.schedule_timezone !== undefined
+              ? data.schedule_timezone
+              : newType === 'interval'
+                ? null
+                : task.schedule_timezone,
+          );
+          updatedNextRun = computeNextRunForSchedule(
+            newType,
+            newValue,
+            patch.schedule_timezone,
+          );
         } catch (err) {
           failUpdate(
             `Invalid schedule: ${err instanceof Error ? err.message : String(err)}`,
@@ -13354,6 +13384,7 @@ async function processTaskIpc(
         success: true,
         taskId: data.taskId,
         nextRun: updatedNextRun,
+        schedule_timezone: mutation.task.schedule_timezone,
         revision: mutation.task.revision,
       });
       break;
@@ -13599,6 +13630,7 @@ async function processTaskIpc(
             prompt: t.prompt,
             schedule_type: t.schedule_type,
             schedule_value: t.schedule_value,
+            schedule_timezone: t.schedule_timezone,
             status: t.status,
             next_run: t.next_run,
             revision: t.revision,
@@ -15249,6 +15281,7 @@ async function processAgentConversation(
     return true;
   };
   interface AdmittedWarmAgentInput {
+    inputMessageIds: string[];
     sourceJid: string | null;
     imJid: string | null;
     runtime?: ChannelTurnRuntime;
@@ -15397,7 +15430,18 @@ async function processAgentConversation(
         agentChannelTurnRuntimes.set(inputTurnId, nextRuntime);
         agentChannelOutboxScopesByInput.set(inputTurnId, nextScope);
       }
+      const exactInputs =
+        coveredInputs && coveredInputs.length > 0
+          ? coveredInputs
+          : [
+              {
+                id: inputCursor?.id ?? inputTurnId,
+                sourceJid: newSourceJid ?? undefined,
+              },
+            ];
+      const exactInputIds = [...new Set(exactInputs.map((input) => input.id))];
       admittedWarmAgentInputs.set(inputTurnId, {
+        inputMessageIds: exactInputIds,
         sourceJid: newSourceJid,
         imJid: targetSourceJid,
         runtime: nextRuntime,
@@ -15406,11 +15450,6 @@ async function processAgentConversation(
       });
       agentAnyReplyProjectedByInput.set(inputTurnId, false);
       agentGenuineReplyDeliveredByInput.set(inputTurnId, false);
-      const exactInputs =
-        coveredInputs && coveredInputs.length > 0
-          ? coveredInputs
-          : [{ id: inputTurnId, sourceJid: newSourceJid ?? undefined }];
-      const exactInputIds = [...new Set(exactInputs.map((input) => input.id))];
       agentProcessingIndicatorInputsByCompletion.set(
         inputTurnId,
         exactInputIds,
@@ -16577,11 +16616,20 @@ async function processAgentConversation(
             ? codingCapture
             : undefined;
         let captureReady = false;
-        const persistedMsgId = captureForAnswer
-          ? commitMessageWithOptionalProjection(writeFinalMessage, (id) => {
-              captureReady = finalizeCodingMem0Capture(captureForAnswer.id, id);
-            })
-          : writeFinalMessage();
+        const persistedMsgId = commitConversationAnswer(
+          virtualChatJid,
+          dbTurnId,
+          admittedWarmAgentInputs.get(dbTurnId)?.inputMessageIds,
+          () =>
+            captureForAnswer
+              ? commitMessageWithOptionalProjection(writeFinalMessage, (id) => {
+                  captureReady = finalizeCodingMem0Capture(
+                    captureForAnswer.id,
+                    id,
+                  );
+                })
+              : writeFinalMessage(),
+        );
         if (captureReady && captureForAnswer)
           void dispatchCodingMem0Capture(captureForAnswer.id).catch(() => {});
         if (holdReason) {
@@ -17107,6 +17155,7 @@ async function processAgentConversation(
         prompt: t.prompt,
         schedule_type: t.schedule_type,
         schedule_value: t.schedule_value,
+        schedule_timezone: t.schedule_timezone,
         status: t.status,
         next_run: t.next_run,
       })),

@@ -62,6 +62,24 @@ describe('scheduled-task execution fingerprint', () => {
     ).toBeUndefined();
   });
 
+  test('distinguishes two regional clock schedules and retains legacy deduplication', () => {
+    const existing = task({ schedule_timezone: 'Asia/Tokyo' });
+    expect(
+      findDuplicateActiveAgentTask(
+        [existing],
+        definition({ schedule_timezone: 'America/New_York' }),
+      ),
+    ).toBeUndefined();
+    expect(
+      findDuplicateActiveAgentTask(
+        [existing],
+        definition({ schedule_timezone: 'Asia/Tokyo' }),
+      ),
+    ).toBe(existing);
+    const legacy = task({ schedule_timezone: null });
+    expect(findDuplicateActiveAgentTask([legacy], definition())).toBe(legacy);
+  });
+
   test('does not deduplicate tasks routed to different IM targets', () => {
     const existing = task({ chat_jid: 'feishu:chat-b' });
 

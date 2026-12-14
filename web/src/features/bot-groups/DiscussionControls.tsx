@@ -29,9 +29,12 @@ export function DiscussionSettingsForm({
     initial.participant_profile_ids,
   );
   const [maxTurns, setMaxTurns] = useState(initial.max_turns);
-  const [maxTurnsPerDot, setMaxTurnsPerDot] = useState(
-    initial.max_turns_per_dot,
-  );
+  const [turnLimitOverride, setTurnLimitOverride] = useState<number>();
+  const maxTurnsPerDot =
+    turnLimitOverride ??
+    buildDiscussionSettings(snapshot, {
+      execution_contract: memberInbox ? 'member-inbox-v1' : 'serial-v1',
+    }).max_turns_per_dot;
   const saved = JSON.stringify(settings);
   const botIds = bots.map((m) => m.subject_id).join('|');
   useEffect(() => {
@@ -42,7 +45,7 @@ export function DiscussionSettingsForm({
     setCoordinator(defaults.coordinator_profile_id);
     setParticipants(defaults.participant_profile_ids);
     setMaxTurns(defaults.max_turns);
-    setMaxTurnsPerDot(defaults.max_turns_per_dot);
+    setTurnLimitOverride(undefined);
     // Progress observations must not replace the user's unsaved selections.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved, botIds]);
@@ -208,7 +211,7 @@ export function DiscussionSettingsForm({
             aria-label="每个 Dot 最多发言"
             value={maxTurnsPerDot}
             disabled={!verified}
-            onChange={(e) => setMaxTurnsPerDot(Number(e.target.value))}
+            onChange={(e) => setTurnLimitOverride(Number(e.target.value))}
           >
             {[1, 2, 3].map((n) => (
               <option key={n} value={n}>

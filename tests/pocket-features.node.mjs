@@ -489,38 +489,100 @@ test('Serve refuses public Funnel and shared HTTPS listeners', () => {
   assert.throws(() => checkServeConfig(null, origin, target));
 });
 
-function workerHarness(clients = []) {
+function workerHarness(clients = [], responses = {}) {
   const handlers = new Map();
   const opened = [];
   const focused = [];
+  const requests = [],
+    shown = [];
   const source = fs.readFileSync(
     path.join(root, 'web/public/pocket-notifications/sw.js'),
     'utf8',
   );
   vm.runInNewContext(source, {
     URL,
+    fetch: async (url, init) => {
+      requests.push({ url: url.href, init });
+      const answer = responses[url.pathname.split('/').at(-1)];
+      return { ok: !!answer, json: async () => answer };
+    },
     self: {
       addEventListener: (kind, handler) => handlers.set(kind, handler),
       skipWaiting: () => {},
-      registration: { scope: 'https://host.test/app/pocket-notifications/' },
+      registration: {
+        scope: 'https://host.test/app/pocket-notifications/',
+        showNotification: async (title, options) =>
+          shown.push({ title, options }),
+      },
       clients: {
         claim: async () => {},
         matchAll: async () =>
-          clients.map((url) => ({ url, focus: async () => focused.push(url) })),
+          clients.map((url) => ({
+            url,
+            focus: async () => focused.push(url),
+          })),
         openWindow: async (url) => opened.push(url),
       },
     },
   });
-  return { handlers, opened, focused };
+  return { handlers, opened, focused, requests, shown };
 }
 test('notification worker cannot cache or intercept application requests', () => {
   const h = workerHarness();
   assert.equal(h.handlers.has('fetch'), false);
-  assert.equal(
-    h.handlers.has('push'),
-    false,
-    'server Web Push is deliberately not advertised',
+  assert.equal(h.handlers.has('push'), true);
+});
+test('the worker displays generic text only after redeeming the current login and rechecks the destination on click', async () => {
+  const proof = 'a'.repeat(43);
+  const data = {
+    json: () => ({
+      kind: 'completed',
+      proof,
+      body: 'private preview',
+      url: 'https://foreign.test',
+    }),
+  };
+  async function dispatch(h, kind, event) {
+    let work;
+    h.handlers.get(kind)({
+      ...event,
+      waitUntil: (value) => {
+        work = value;
+      },
+    });
+    await work;
+  }
+  const revoked = workerHarness();
+  await dispatch(revoked, 'push', { data });
+  assert.equal(revoked.shown.length, 0);
+  const h = workerHarness(['https://host.test/app/chat/other'], {
+    claim: { show: true },
+    open: { folder: 'reports' },
+  });
+  await dispatch(h, 'push', { data });
+  assert.equal(h.shown[0].title, 'SkyDot');
+  assert.equal(h.shown[0].options.body, 'Dot 的工作已完成。打开会话查看。');
+  assert.deepEqual(Object.keys(h.shown[0].options.data), ['proof']);
+  await dispatch(h, 'notificationclick', {
+    notification: { data: h.shown[0].options.data, close() {} },
+  });
+  assert.deepEqual(h.opened, ['https://host.test/app/chat/reports']);
+  assert.deepEqual(h.focused, []);
+  assert.deepEqual(
+    h.requests.map((request) => [
+      request.url,
+      request.init.credentials,
+      JSON.parse(request.init.body).proof,
+    ]),
+    [
+      ['https://host.test/app/api/web-push/claim', 'same-origin', proof],
+      ['https://host.test/app/api/web-push/open', 'same-origin', proof],
+    ],
   );
+  await dispatch(revoked, 'notificationclick', {
+    notification: { data: { proof }, close() {} },
+  });
+  assert.deepEqual(revoked.opened, ['https://host.test/app/chat']);
 });
 test('notification clicks ignore attacker-controlled navigation URLs', async () => {
   const h = workerHarness([

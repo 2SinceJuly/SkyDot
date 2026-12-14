@@ -10,6 +10,8 @@
 
 ## 1. 权限层次
 
+定时任务的今日简报要求登录，仅返回当前用户创建且仍能访问源工作区的任务。缺少创建人的旧任务只在该用户自己的 Home 中纳入。需要确认的工作同时校验运行所有者、工作区 JID 与目录，Host 可见性遵循现行宿主机权限。条目和分页计数都在这些检查之后生成。
+
 | 层次     | 代码入口                     | 含义                                   |
 | -------- | ---------------------------- | -------------------------------------- |
 | Public   | 无 `authMiddleware`          | 无需登录                               |
@@ -79,7 +81,7 @@
 | `/api/skills/*`                                     | Login，仅本人用户 Skills                      |
 | 用户级 `/api/mcp-servers/*`                         | Login，仅本人配置                             |
 | Workspace Memory v2                                 | Login + Workspace owner ACL，见 4.5           |
-| SkyDot Owner Profile                              | Home actual owner + runtime exact-turn gate   |
+| SkyDot Owner Profile                                | Home actual owner + runtime exact-turn gate   |
 | `/api/usage/*`                                      | Login；普通用户只见本人，管理视图再按角色过滤 |
 | `/api/billing/my/*`                                 | Login，仅本人                                 |
 
@@ -100,7 +102,8 @@
 需要 Access 的典型操作：
 
 - 列表中的工作区投影
-- 读取消息与文件
+- 读取消息与文件，包括在当前对话查找正文。消息检索、聊天资料与原消息都沿用历史路由的 Home 渠道归属与子会话所属工作区校验。查看原图、打开链接或下载文件会重查当前会话权限。
+- 会议行动项只接受本人私人 Web 工作区及其普通会话中的可见正文。确认后创建个人主工作区的一次性任务。任务页回看原文须同时通过任务、来源工作区和会话的当前权限及原文行校验。
 - 发送普通消息
 - 查看 Runtime Session、绑定和项目能力
 - 打开 Web 终端前的资源检查
@@ -180,9 +183,9 @@ Runtime 的权限更严格：
 
 | 上下文                                       | 投影                | 修改                  |
 | -------------------------------------------- | ------------------- | --------------------- |
-| Home 内置 SkyDot + actual owner turn       | 允许                | 当前 active turn 允许 |
-| Home 内置 SkyDot + 非 owner 群成员 turn    | 拒绝                | 拒绝                  |
-| Home 内置 SkyDot 普通 Runtime Session      | actual owner 时允许 | 当前 active turn 允许 |
+| Home 内置 SkyDot + actual owner turn         | 允许                | 当前 active turn 允许 |
+| Home 内置 SkyDot + 非 owner 群成员 turn      | 拒绝                | 拒绝                  |
+| Home 内置 SkyDot 普通 Runtime Session        | actual owner 时允许 | 当前 active turn 允许 |
 | 自定义 AgentProfile / Scheduled / Task/Spawn | 拒绝                | 拒绝                  |
 | SDK Sub-Agent                                | 拒绝                | 拒绝                  |
 

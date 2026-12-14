@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Smartphone } from 'lucide-react';
 import { DurableQueue } from './DurableQueue';
+import { DotCompletionPush } from './DotCompletionPush';
 import { useDurableControl } from './useDurableControl';
+import { durableStatusLine } from './durable-status-copy';
 import { SessionMcpTools } from './SessionMcpTools';
 import {
   Sheet,
@@ -105,6 +107,7 @@ export function PocketPanel() {
     : queue.length;
   const queueLabel =
     queueSize === null ? '队列待核对' : `已排队 ${queueSize} 条`;
+  const snapshot = control.snapshot;
   useEffect(() => {
     if (
       !durable ||
@@ -129,6 +132,9 @@ export function PocketPanel() {
   routeRef.current = route;
   const [open, setOpen] = useState(false);
   const [connected, setConnected] = useState(wsManager.isConnected());
+  useEffect(() => {
+    if (open && connected && durable) void control.refresh();
+  }, [open, connected, durable, control.refresh]);
   const [remote, setRemote] = useState(savedOrigin);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -284,7 +290,7 @@ export function PocketPanel() {
       setNotifications(notificationsEnabled());
       setNotice(
         result === 'granted'
-          ? '已允许通知。页面仍运行时可接收提醒；关闭应用后的 Web Push 尚未接入。'
+          ? '页面提醒已开启。'
           : result === 'denied'
             ? '通知被浏览器拒绝，请在浏览器设置中修改。'
             : '当前环境尚不能开启通知。',
@@ -390,6 +396,27 @@ export function PocketPanel() {
                   ? `${group?.name} · ${agentId ? agents.find((a) => a.id === agentId)?.name : '主会话'}`
                   : '请先打开需要接续的会话'}
               </h3>
+              <p className="text-sm text-muted-foreground" role="status">
+                {connected
+                  ? '已连接服务端'
+                  : '连接已断开，服务端任务不会因此停止'}
+              </p>
+              {durable && snapshot && (
+                <p role="status" aria-label="持久执行状态" className="text-sm">
+                  {durableStatusLine({
+                    dotName: group?.name ?? 'Dot',
+                    executionState: snapshot.executionState,
+                    goalStatus: snapshot.goal?.status,
+                    failureKind: snapshot.failure?.kind,
+                    busy: snapshot.live?.busy,
+                    pendingApprovals: snapshot.approvals.filter(
+                      (item) => item.state === 'pending',
+                    ).length,
+                  }) ?? '暂未运行'}
+                  {' · '}
+                  {queueLabel}
+                </p>
+              )}
               <label className="block text-sm" htmlFor="pocket-origin">
                 远程 HTTPS 地址（可选，不含路径）
               </label>
@@ -521,7 +548,7 @@ export function PocketPanel() {
                     } else void enableNotifications();
                   }}
                 >
-                  {notifications ? '关闭本机通知' : '开启本机通知'}
+                  {notifications ? '关闭页面提醒' : '开启页面提醒'}
                 </button>
                 {notifications && (
                   <button
@@ -541,9 +568,11 @@ export function PocketPanel() {
                     : '没有安装按钮时，可使用浏览器菜单中的“安装应用 / 添加到主屏幕”。'}
               </p>
               <p className="text-xs text-muted-foreground">
-                不会离线缓存聊天或凭证。通知不显示正文；当前不包含页面关闭或被系统挂起后的
-                Web Push。
+                页面提醒在 SkyDot 页面运行时送达。
               </p>
+              {open && knownTarget && !agentId && jid?.startsWith('web:') && (
+                <DotCompletionPush key={owner + ':' + jid} jid={jid} />
+              )}
             </section>
             <section className="space-y-2" aria-label="Tailscale 接入">
               <h3 className="font-medium">在运行 SkyDot 的电脑上执行</h3>

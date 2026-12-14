@@ -14,6 +14,7 @@ export interface ScheduledTask {
   prompt: string;
   schedule_type: 'cron' | 'interval' | 'once';
   schedule_value: string;
+  schedule_timezone?: string | null;
   context_mode: 'group' | 'isolated';
   execution_type?: 'agent' | 'script';
   script_command?: string | null;
@@ -119,6 +120,7 @@ interface TasksState {
     notifyChannels?: string[] | null,
     chatJid?: string,
     contextMode?: 'group' | 'isolated',
+    scheduleTimezone?: string,
   ) => Promise<void>;
   updateTaskStatus: (id: string, status: 'active' | 'paused') => Promise<void>;
   updateTask: (id: string, fields: Record<string, unknown>) => Promise<void>;
@@ -177,10 +179,11 @@ export const useTasksStore = create<TasksState>((set, get) => ({
     notifyChannels?: string[] | null,
     chatJid?: string,
     contextMode?: 'group' | 'isolated',
+    scheduleTimezone?: string,
   ) => {
     try {
       const normalizedScheduleValue =
-        scheduleType === 'once'
+        scheduleType === 'once' && !scheduleTimezone
           ? normalizeOnceScheduleValue(scheduleValue)
           : scheduleValue.trim();
 
@@ -189,6 +192,7 @@ export const useTasksStore = create<TasksState>((set, get) => ({
         schedule_type: scheduleType,
         schedule_value: normalizedScheduleValue,
       };
+      if (scheduleTimezone) body.schedule_timezone = scheduleTimezone;
       if (executionType) {
         body.execution_type = executionType;
       }

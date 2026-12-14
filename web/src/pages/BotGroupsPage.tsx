@@ -19,6 +19,11 @@ import {
   useQuickBot,
 } from '../components/agents/QuickBotDialog';
 import { Plus } from 'lucide-react';
+import {
+  GroupReplyPreview,
+  PendingGroupReply,
+  type GroupReplyDraft,
+} from '../features/bot-groups/GroupReplyPreview';
 import { MentionComposer } from '../features/bot-groups/MentionComposer';
 import { BotIdentityAvatar } from '../components/common/BotIdentityAvatar';
 import {
@@ -73,8 +78,9 @@ const button = 'min-h-11 rounded-lg border px-4 text-sm disabled:opacity-50';
 
 export function BotGroupsPage() {
   const { groupId } = useParams();
+  const actor = useAuthStore((s) => s.user?.id);
   return groupId ? (
-    <GroupConversation key={groupId} id={groupId} />
+    <GroupConversation key={String(actor) + ':' + groupId} id={groupId} />
   ) : (
     <GroupList />
   );
@@ -203,6 +209,19 @@ function GroupConversation({ id }: { id: string }) {
     [cloudDevicesEnabled, setCloudDevicesEnabled] = useState(false),
     [dispatch, setDispatch] = useState(true),
     [options, setOptions] = useState<Options>({ profiles: [], workspaces: [] });
+  const composerForm = useRef<HTMLFormElement>(null);
+  const [replyDraft, setReplyDraft] = useState<GroupReplyDraft | null>(null);
+  const replyChoices =
+    snapshot?.members.filter(
+      (member) => member.kind === 'bot' && member.available,
+    ) ?? [];
+  const replyTarget =
+    replyDraft &&
+    replyChoices.find(
+      (member) =>
+        member.id === replyDraft.memberId &&
+        member.revision === replyDraft.revision,
+    );
   const [draft, setDraft] = useState(''),
     [mentions, setMentions] = useState<string[]>([]);
   const [username, setUsername] = useState(''),
@@ -227,6 +246,7 @@ function GroupConversation({ id }: { id: string }) {
     setOptions({ profiles: [], workspaces: [] });
     setDraft('');
     setMentions([]);
+    setReplyDraft(null);
     void Promise.all([
       api.get<{
         enabled: boolean;
@@ -271,12 +291,21 @@ function GroupConversation({ id }: { id: string }) {
   const pendingMessage =
     command.pending?.path === `/api/bot-groups/${id}/messages`;
   async function send() {
+    if (!writable || !draft.trim() || (replyDraft && !replyTarget)) return;
     const reply = await command.submit(
       `/api/bot-groups/${id}/messages`,
       'POST',
       {
         content: draft,
-        mentions,
+        ...(replyDraft && replyTarget
+          ? {
+              reply_to: {
+                message_id: replyDraft.source.id,
+                member_id: replyTarget.id,
+                member_revision: replyTarget.revision,
+              },
+            }
+          : { mentions }),
         ...(handoffsEnabled
           ? { dispatch: dispatch && snapshot?.membership.role === 'owner' }
           : {}),
@@ -285,6 +314,7 @@ function GroupConversation({ id }: { id: string }) {
     if (reply) {
       setDraft('');
       setMentions([]);
+      setReplyDraft(null);
     }
     finish();
   }
@@ -486,6 +516,12 @@ function GroupConversation({ id }: { id: string }) {
               ? '正在提交，请稍候…'
               : '有一项操作等待确认；重新连接只读取状态。'}
           </p>
+          {pendingMessage && snapshot && (
+            <PendingGroupReply
+              body={command.pending.body}
+              snapshot={snapshot}
+            />
+          )}
           <button
             className={button + ' mt-2'}
             disabled={command.busy || !verified || !snapshot}
@@ -494,6 +530,7 @@ function GroupConversation({ id }: { id: string }) {
               if (reply && pendingMessage) {
                 setDraft('');
                 setMentions([]);
+                setReplyDraft(null);
               }
               finish();
             }}
@@ -675,6 +712,22 @@ function GroupConversation({ id }: { id: string }) {
                   actor={actor}
                   grouped={!!grouped}
                   verified={verified}
+                  onReply={
+                    writable
+                      ? (source, member) => {
+                          setReplyDraft({
+                            source,
+                            memberId: member.id,
+                            revision: member.revision,
+                          });
+                          requestAnimationFrame(() =>
+                            composerForm.current
+                              ?.querySelector('textarea')
+                              ?.focus(),
+                          );
+                        }
+                      : undefined
+                  }
                 >
                   <GroupMessageBody message={message} snapshot={snapshot} />
                   {snapshot.handoffs
@@ -777,7 +830,24 @@ function GroupConversation({ id }: { id: string }) {
                 </button>
               )}
             {!settingsOpen && commandFeedback}
+            {replyDraft && (
+              <GroupReplyPreview
+                draft={replyDraft}
+                choices={replyChoices}
+                selected={replyTarget || undefined}
+                disabled={!writable}
+                onCancel={() => setReplyDraft(null)}
+                onSelect={(member) =>
+                  setReplyDraft({
+                    ...replyDraft,
+                    memberId: member.id,
+                    revision: member.revision,
+                  })
+                }
+              />
+            )}
             <form
+              ref={composerForm}
               className="group-composer"
               onSubmit={(event) => {
                 event.preventDefault();
@@ -793,6 +863,7 @@ function GroupConversation({ id }: { id: string }) {
                     : draft
                 }
                 onChange={setDraft}
+                directed={!!replyDraft}
                 mentions={mentions}
                 onMentions={setMentions}
                 bots={snapshot.members
@@ -811,7 +882,9 @@ function GroupConversation({ id }: { id: string }) {
               <button
                 className="group-send"
                 aria-label="发送群聊消息"
-                disabled={!writable || !draft.trim()}
+                disabled={
+                  !writable || !draft.trim() || (!!replyDraft && !replyTarget)
+                }
               >
                 <ArrowUp size={19} />
               </button>

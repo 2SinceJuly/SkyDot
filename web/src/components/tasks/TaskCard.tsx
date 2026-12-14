@@ -19,6 +19,7 @@ import {
   formatContextMode,
   formatInterval,
   formatTaskStatus,
+  formatTaskClock,
 } from '../../utils/task-utils';
 
 interface TaskCardProps {
@@ -32,6 +33,7 @@ interface TaskCardProps {
   onPurge?: (id: string) => void;
   isRunning?: boolean;
   isMutating?: boolean;
+  showNextTime?: boolean;
 }
 
 export function TaskCard({
@@ -45,6 +47,7 @@ export function TaskCard({
   onPurge,
   isRunning = false,
   isMutating = false,
+  showNextTime = false,
 }: TaskCardProps) {
   const [expanded, setExpanded] = useState(false);
   const [runningNow, setRunningNow] = useState(false);
@@ -152,6 +155,18 @@ export function TaskCard({
           <div className="min-w-0">
             {/* Title — derived from prompt first line, same as workspace name */}
             <p className="text-foreground font-medium text-sm mb-1">
+              {showNextTime && task.next_run && (
+                <time
+                  dateTime={task.next_run}
+                  className="mr-3 tabular-nums text-primary"
+                >
+                  {new Date(task.next_run).toLocaleTimeString('zh-CN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                </time>
+              )}
               {(task.prompt || '').split('\n')[0].trim().slice(0, 30).trim() ||
                 '未命名计划'}
             </p>
@@ -182,6 +197,11 @@ export function TaskCard({
                 {task.schedule_type === 'interval' &&
                   `每 ${formatInterval(task.schedule_value)}`}
                 {task.schedule_type === 'once' && '单次执行'}
+                {task.schedule_timezone && (
+                  <span className="ml-1 break-words">
+                    {task.schedule_timezone}
+                  </span>
+                )}
               </span>
             </div>
 
@@ -204,9 +224,12 @@ export function TaskCard({
               {task.permissions?.execution_blocked_reason && (
                 <span className="ml-2 text-xs text-error">配置已阻止执行</span>
               )}
-              {task.next_run && !task.deleted_at && (
+              {task.next_run && !task.deleted_at && !showNextTime && (
                 <span className="ml-2 text-xs text-muted-foreground">
-                  下次：{new Date(task.next_run).toLocaleString('zh-CN')}
+                  下次：
+                  {task.schedule_timezone
+                    ? formatTaskClock(task.next_run, task.schedule_timezone)
+                    : new Date(task.next_run).toLocaleString('zh-CN')}
                 </span>
               )}
               {['failed', 'partial_failed'].includes(

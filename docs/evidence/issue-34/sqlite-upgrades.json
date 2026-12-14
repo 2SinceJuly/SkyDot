@@ -1,0 +1,28 @@
+[
+  {
+    "from": 107,
+    "to": 109,
+    "backupVersion": 107,
+    "backupIntegrity": "ok",
+    "upgradedIntegrity": "ok",
+    "priorTask": {
+      "scheduleTimezone": null,
+      "nextRun": "2030-01-10T14:00:00.000Z",
+      "revision": 1
+    },
+    "retainedV108EnrollmentAttempts": null
+  },
+  {
+    "from": 108,
+    "to": 109,
+    "backupVersion": 108,
+    "backupIntegrity": "ok",
+    "upgradedIntegrity": "ok",
+    "priorTask": {
+      "scheduleTimezone": null,
+      "nextRun": "2030-01-10T14:00:00.000Z",
+      "revision": 1
+    },
+    "retainedV108EnrollmentAttempts": 3
+  }
+]

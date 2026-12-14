@@ -1,3 +1,4 @@
+import { formatChatUploads } from '../../../../src/chat-upload-references';
 import {
   useState,
   useRef,
@@ -5,12 +6,15 @@ import {
   useLayoutEffect,
   useCallback,
 } from 'react';
+import type { MessageQuote } from '../../lib/message-presentation';
 import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 import { successTap } from '../../hooks/useHaptic';
+import { LocalDictation } from './LocalDictation';
 import {
   ArrowUp,
   Eraser,
   FileUp,
+  Mail,
   FolderUp,
   X,
   Plus,
@@ -29,6 +33,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useFileStore } from '../../stores/files';
+import { useAuthStore } from '../../stores/auth';
+import { PersonalInboxDialog } from './PersonalInboxDialog';
 import {
   useChatStore,
   type FollowUpMode,
@@ -45,8 +51,8 @@ import {
 } from '../../lib/follow-up-preferences';
 
 interface PendingFile {
-  /** Display name: relative path for folder uploads, file name otherwise */
   label: string;
+  path: string;
 }
 
 interface PendingImage {
@@ -71,8 +77,12 @@ interface MessageInputProps {
     followUpBehavior?: FollowUpMode,
   ) => Promise<boolean> | boolean;
   groupJid?: string;
+  quote?: MessageQuote | null;
+  onClearQuote?: () => void;
   disabled?: boolean;
   contextLabel?: string;
+  draftJid?: string;
+  personalInbox?: boolean;
   onResetSession?: () => void;
   onToggleTerminal?: () => void;
   /** Stop the active run when the composer has no follow-up to send. */
@@ -89,8 +99,12 @@ interface MessageInputProps {
 export function MessageInput({
   onSend,
   groupJid,
+  quote,
+  onClearQuote,
   disabled = false,
   contextLabel,
+  draftJid = groupJid,
+  personalInbox = false,
   onResetSession,
   onToggleTerminal,
   onStop,
@@ -100,6 +114,14 @@ export function MessageInput({
 }: MessageInputProps) {
   const [content, setContent] = useState('');
   const [showActions, setShowActions] = useState(false);
+  const owner = useAuthStore((state) => state.user?.id);
+  const [openInbox, setOpenInbox] = useState<string | null>(null);
+  const inboxTarget =
+    personalInbox && owner && groupJid?.startsWith('web:')
+      ? owner + '/' + groupJid
+      : null;
+  const inboxTargetRef = useRef(inboxTarget);
+  inboxTargetRef.current = inboxTarget;
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
   const [sending, setSending] = useState(false);
@@ -125,7 +147,8 @@ export function MessageInput({
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
-  const prevGroupJidRef = useRef<string | undefined>(groupJid);
+  const pendingDraftWrite = useRef<() => void>(() => {});
+  const prevDraftJidRef = useRef(draftJid);
   const groupJidRef = useRef(groupJid);
   groupJidRef.current = groupJid;
 
@@ -140,6 +163,10 @@ export function MessageInput({
   const { mode: displayMode } = useDisplayMode();
   const isCompact = displayMode === 'compact';
   const isMobile = useMediaQuery('(max-width: 1023px)');
+
+  useLayoutEffect(() => {
+    if (quote) textareaRef.current?.focus();
+  }, [quote]);
 
   // iOS keyboard adaptation
   useKeyboardHeight();
@@ -168,21 +195,21 @@ export function MessageInput({
     };
   }, []);
 
-  // Restore draft when groupJid changes (including initial mount)
-  useEffect(() => {
+  // Sub-conversations share a file workspace but own their text drafts.
+  useLayoutEffect(() => {
     // Save current draft before switching
-    if (prevGroupJidRef.current && prevGroupJidRef.current !== groupJid) {
+    if (prevDraftJidRef.current && prevDraftJidRef.current !== draftJid) {
       const currentText = content.trim();
       if (currentText) {
-        saveDraft(prevGroupJidRef.current, currentText);
+        saveDraft(prevDraftJidRef.current, currentText);
       } else {
-        clearDraft(prevGroupJidRef.current);
+        clearDraft(prevDraftJidRef.current);
       }
     }
-    prevGroupJidRef.current = groupJid;
+    prevDraftJidRef.current = draftJid;
 
     // Load draft for new group
-    const draft = groupJid ? drafts[groupJid] || '' : '';
+    const draft = draftJid ? drafts[draftJid] || '' : '';
     setContent(draft);
     // Drop pending attachments staged for the previous group — they must not
     // leak into the newly-selected conversation (会话隔离). Release image
@@ -198,13 +225,14 @@ export function MessageInput({
       draftTimerRef.current = undefined;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupJid]);
+  }, [draftJid]);
 
   // Cleanup debounce timer on unmount, save current draft
   useEffect(() => {
     return () => {
       if (draftTimerRef.current) {
         clearTimeout(draftTimerRef.current);
+        pendingDraftWrite.current();
       }
     };
   }, []);
@@ -215,13 +243,15 @@ export function MessageInput({
       if (draftTimerRef.current) {
         clearTimeout(draftTimerRef.current);
       }
-      draftTimerRef.current = setTimeout(() => {
-        if (groupJid) {
-          saveDraft(groupJid, text.trim());
+      pendingDraftWrite.current = () => {
+        draftTimerRef.current = undefined;
+        if (draftJid) {
+          saveDraft(draftJid, text.trim());
         }
-      }, 300);
+      };
+      draftTimerRef.current = setTimeout(pendingDraftWrite.current, 300);
     },
-    [groupJid, saveDraft],
+    [draftJid, saveDraft],
   );
 
   // Auto-resize textarea (1-6 lines)
@@ -286,9 +316,12 @@ export function MessageInput({
     // 让 onSend 失败时用户的附件也能保留、可以重试。
     let message = trimmed;
     if (hasPending) {
-      const list = pendingFiles.map((f) => `- ${f.label}`).join('\n');
-      const prefix = `[我上传了以下文件到工作区，请查看并使用]\n${list}`;
+      const prefix = formatChatUploads(pendingFiles.map((file) => file.path));
       message = message ? `${prefix}\n\n${message}` : prefix;
+    }
+    if (quote) {
+      const excerpt = quote.excerpt.replace(/^/gm, '> ');
+      message = `引用「${quote.author}」的消息\n${excerpt}\n\n${message}`;
     }
     const attachments = hasImages
       ? pendingImages.map((img) => ({ data: img.data, mimeType: img.mimeType }))
@@ -305,10 +338,21 @@ export function MessageInput({
       ok = false;
     }
 
+    if (draftJid !== prevDraftJidRef.current) {
+      if (
+        ok &&
+        draftJid &&
+        useChatStore.getState().drafts[draftJid]?.trim() === trimmed
+      )
+        clearDraft(draftJid);
+      setSending(false);
+      return;
+    }
     if (ok) {
       successTap();
+      if (quote) onClearQuote?.();
       setContent('');
-      if (groupJid) clearDraft(groupJid);
+      if (draftJid) clearDraft(draftJid);
       if (draftTimerRef.current) {
         clearTimeout(draftTimerRef.current);
         draftTimerRef.current = undefined;
@@ -320,7 +364,7 @@ export function MessageInput({
       }
     } else {
       // 失败：保留输入、保留附件；同步保存草稿，刷新/崩溃也能恢复。
-      if (groupJid && trimmed) saveDraft(groupJid, trimmed);
+      if (draftJid && trimmed) saveDraft(draftJid, trimmed);
       setSendError('发送失败，输入已保留，请重试');
       setTimeout(() => setSendError(null), 4000);
     }
@@ -413,6 +457,22 @@ export function MessageInput({
     if (!isRunning) setStopping(false);
   }, [isRunning]);
 
+  const uploadChatFiles = useCallback(
+    async (targetJid: string, files: File[]) => {
+      const base = (
+        useFileStore.getState().currentPath[targetJid] || ''
+      ).replaceAll('\\', '/');
+      const ok = await uploadFiles(targetJid, files, base);
+      if (!ok || targetJid !== groupJidRef.current) return;
+      const uploaded = files.map((file) => {
+        const label = file.webkitRelativePath || file.name;
+        return { label, path: base ? base + '/' + label : label };
+      });
+      setPendingFiles((previous) => [...previous, ...uploaded]);
+    },
+    [uploadFiles],
+  );
+
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!groupJid) return;
     const fileList = e.target.files;
@@ -452,13 +512,7 @@ export function MessageInput({
 
       // Upload regular files to workspace
       if (regularFiles.length > 0) {
-        const ok = await uploadFiles(groupJid, regularFiles);
-        if (ok) {
-          const newPending = regularFiles.map((f) => ({
-            label: f.webkitRelativePath || f.name,
-          }));
-          setPendingFiles((prev) => [...prev, ...newPending]);
-        }
+        await uploadChatFiles(groupJid, regularFiles);
       }
 
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -678,15 +732,7 @@ export function MessageInput({
       // If a directory was dropped, upload ALL files to workspace (including images)
       // to match the button-based folder upload behavior.
       if (hasDirectory) {
-        const ok = await uploadFiles(targetGroupJid, allFiles);
-        if (ok && targetGroupJid === groupJidRef.current) {
-          const newPending = allFiles.map((f) => ({
-            label:
-              (f as unknown as { webkitRelativePath?: string })
-                .webkitRelativePath || f.name,
-          }));
-          setPendingFiles((prev) => [...prev, ...newPending]);
-        }
+        await uploadChatFiles(targetGroupJid, allFiles);
         return;
       }
 
@@ -728,14 +774,10 @@ export function MessageInput({
 
       // Upload non-image files to workspace (same as handleFileSelect)
       if (regularFiles.length > 0) {
-        const ok = await uploadFiles(targetGroupJid, regularFiles);
-        if (ok && targetGroupJid === groupJidRef.current) {
-          const newPending = regularFiles.map((f) => ({ label: f.name }));
-          setPendingFiles((prev) => [...prev, ...newPending]);
-        }
+        await uploadChatFiles(targetGroupJid, regularFiles);
       }
     },
-    [groupJid, disabled, sending, uploading, uploadFiles],
+    [groupJid, disabled, sending, uploading, uploadChatFiles],
   );
 
   const handleFolderSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -744,13 +786,7 @@ export function MessageInput({
     if (fileList && fileList.length > 0) {
       const files = Array.from(fileList);
       setShowActions(false);
-      const ok = await uploadFiles(groupJid, files);
-      if (ok) {
-        const newPending = files.map((f) => ({
-          label: f.webkitRelativePath || f.name,
-        }));
-        setPendingFiles((prev) => [...prev, ...newPending]);
-      }
+      await uploadChatFiles(groupJid, files);
       if (folderInputRef.current) folderInputRef.current.value = '';
     }
   };
@@ -1003,6 +1039,29 @@ export function MessageInput({
             </div>
           )}
 
+          {quote && (
+            <div className="mx-3 mt-2 flex items-center gap-2 border-l-2 border-primary pl-3">
+              <div role="status" className="min-w-0 flex-1 text-sm">
+                <span className="block truncate font-medium">
+                  引用「{quote.author}」的消息
+                </span>
+                <span className="line-clamp-2 break-words text-muted-foreground">
+                  {quote.excerpt}
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="取消引用"
+                className="product-icon-action shrink-0"
+                onClick={() => {
+                  onClearQuote?.();
+                  textareaRef.current?.focus();
+                }}
+              >
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {/* Pending images preview */}
           {pendingImages.length > 0 && (
             <div className="px-3 pt-2.5 pb-1 border-b border-border">
@@ -1076,7 +1135,7 @@ export function MessageInput({
 
           {/* Action row — shown when attach is toggled */}
           {showActions && groupJid && (
-            <div className="flex items-center gap-2 px-3 pt-2.5 pb-1.5 border-b border-border">
+            <div className="flex flex-wrap items-center gap-2 px-3 pt-2.5 pb-1.5 border-b border-border">
               <button
                 onClick={() => imageInputRef.current?.click()}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/40 hover:bg-purple-100 dark:hover:bg-purple-900/40 rounded-lg transition-colors cursor-pointer"
@@ -1100,6 +1159,17 @@ export function MessageInput({
                 <FolderUp className="w-3.5 h-3.5" />
                 上传文件夹
               </button>
+              {inboxTarget && (
+                <button
+                  type="button"
+                  onClick={() => setOpenInbox(inboxTarget)}
+                  disabled={disabled || sending}
+                  className="flex items-center gap-1.5 rounded-lg bg-muted px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted/80 disabled:opacity-40"
+                >
+                  <Mail className="size-3.5" />
+                  个人邮箱
+                </button>
+              )}
             </div>
           )}
 
@@ -1187,6 +1257,19 @@ export function MessageInput({
             {/* Spacer */}
             <div className="flex-1" />
 
+            {draftJid && !disabled && !sending && (
+              <LocalDictation
+                key={draftJid}
+                onInsert={(text) => {
+                  const next = content ? content + '\n' + text : text;
+                  clearTimeout(draftTimerRef.current);
+                  draftTimerRef.current = undefined;
+                  setContent(next);
+                  saveDraft(draftJid, next);
+                }}
+              />
+            )}
+
             {/* Right: one contextual primary action, matching Codex. */}
             <button
               type="button"
@@ -1219,6 +1302,28 @@ export function MessageInput({
       </div>
 
       {/* Hidden file inputs */}
+      {inboxTarget && openInbox === inboxTarget && groupJid && owner && (
+        <PersonalInboxDialog
+          key={inboxTarget}
+          jid={groupJid}
+          owner={owner}
+          onClose={() => setOpenInbox(null)}
+          onDraft={(mail) => {
+            if (
+              useAuthStore.getState().user?.id !== owner ||
+              inboxTargetRef.current !== inboxTarget
+            )
+              return;
+            const next = content.trim() ? content + '\n\n' + mail : mail;
+            setContent(next);
+            clearTimeout(draftTimerRef.current);
+            draftTimerRef.current = undefined;
+            saveDraft(groupJid, next);
+            setShowActions(false);
+            requestAnimationFrame(() => textareaRef.current?.focus());
+          }}
+        />
+      )}
       <input
         ref={imageInputRef}
         type="file"

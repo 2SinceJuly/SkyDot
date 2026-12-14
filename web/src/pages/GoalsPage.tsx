@@ -39,6 +39,7 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { GithubRoutines } from '@/components/goals/GithubRoutines';
 import { DeviceNodes } from '@/components/goals/DeviceNodes';
 import { PersonalMemory } from '@/components/goals/PersonalMemory';
+import { GoalArtifactLibrary } from '@/components/goals/GoalArtifactLibrary';
 
 type Detail = {
   goal: PersonalGoal;
@@ -76,7 +77,18 @@ const fieldClass =
   'w-full rounded-lg border border-input bg-background px-3 py-2 text-sm min-h-11';
 
 export function GoalsPage() {
+  const [params] = useSearchParams();
+  const ownerId = useAuthStore((state) => state.user?.id);
+  return params.get('view') === 'artifacts' ? (
+    <GoalArtifactLibrary key={ownerId} />
+  ) : (
+    <GoalsOverview />
+  );
+}
+
+function GoalsOverview() {
   const [searchParams] = useSearchParams();
+  const requestedGoal = searchParams.get('goal');
   const [workFilter, setWorkFilter] = useState(
     searchParams.get('view') === 'attention' ? 'attention' : 'all',
   );
@@ -152,18 +164,31 @@ export function GoalsPage() {
     try {
       const list = await api.get<{ goals: PersonalGoal[] }>('/api/goals');
       if (request !== sequence.current) return;
-      setGoals(list.goals);
       setDisabled(false);
-      if (!list.goals.some((goal) => goal.id === selected.current))
-        selected.current = list.goals[0]?.id ?? null;
+      const listed = list.goals.some((goal) => goal.id === selected.current);
+      const directLink =
+        !!requestedGoal && selected.current === requestedGoal && !listed;
+      if (!directLink) setGoals(list.goals);
+      if (!listed && !directLink) selected.current = list.goals[0]?.id ?? null;
       const id = selected.current;
       const [next, available] = await Promise.all([
         id
-          ? api.get<Detail>(`/api/goals/${encodeURIComponent(id)}`)
+          ? api
+              .get<Detail>(`/api/goals/${encodeURIComponent(id)}`)
+              .catch((err: ApiError) => {
+                if (directLink && [403, 404].includes(err.status)) return null;
+                throw err;
+              })
           : Promise.resolve(null),
         api.get<{ tasks: ScheduledTask[] }>('/api/tasks'),
       ]);
       if (request !== sequence.current) return;
+      if (directLink) setGoals(next ? [next.goal, ...list.goals] : list.goals);
+      if (directLink && !next) {
+        selected.current = null;
+        setDetailOpen(false);
+        setError('这个目标已不可访问。');
+      }
       setDetail(next);
       setTasks(available.tasks);
       setWorkspaceDenied(false);
@@ -178,7 +203,7 @@ export function GoalsPage() {
       if ((err as ApiError).status === 404) setDisabled(true);
       else setError(extractErrorMessage(err));
     }
-  }, []);
+  }, [requestedGoal]);
   const attentionView = searchParams.get('view') === 'attention';
   useEffect(() => {
     if (attentionView) {
@@ -186,7 +211,6 @@ export function GoalsPage() {
       setDetailOpen(false);
     }
   }, [attentionView]);
-  const requestedGoal = searchParams.get('goal');
   useEffect(() => {
     if (requestedGoal) {
       selected.current = requestedGoal;
@@ -386,6 +410,7 @@ export function GoalsPage() {
             </button>
           ))}
           <Link to="/tasks">计划与例行</Link>
+          {!disabled && <Link to="/goals?view=artifacts">成果库</Link>}
         </nav>
         {userId && !workspaceDenied && (
           <TeamHome

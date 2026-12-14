@@ -6,6 +6,7 @@ import './styles/product.css';
 import { APP_BASE, shouldUseHashRouter } from './utils/url';
 import { initialHashRoute } from './features/pocket/continuity';
 import { cleanupLegacyPwaArtifacts } from './utils/legacyPwaCleanup';
+import { installImageShareTarget } from './features/pocket/share-images';
 import './features/pocket/installation';
 
 if (typeof window !== 'undefined') {
@@ -27,6 +28,7 @@ if (typeof window !== 'undefined') {
   // Retire the old app-wide caching worker. Pocket notifications use a
   // separate child scope and never control or cache application pages.
   void cleanupLegacyPwaArtifacts();
+  void installImageShareTarget().catch(() => {});
 }
 
 createRoot(document.getElementById('root')!).render(

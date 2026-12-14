@@ -2,6 +2,9 @@ import { APP_BASE, withBasePath } from '../../utils/url';
 import { appNotificationIconUrl } from '../../utils/brand';
 
 const PREFERENCE = 'skydot:pocket:notifications';
+const pageTag = 'skydot-pocket-activity';
+const notificationScope = () =>
+  new URL('pocket-notifications/', new URL(APP_BASE, location.origin));
 let enabled =
   typeof Notification !== 'undefined' && Notification.permission === 'granted';
 let lastNoticeAt = 0;
@@ -29,7 +32,7 @@ export function setNotificationsEnabled(value: boolean): void {
   } catch {
     // The preference still applies for the lifetime of this page.
   }
-  if (!value) void closePocketNotifications();
+  if (!value) void closePocketNotifications(pageTag);
 }
 
 /** A notification-only child scope; it cannot intercept application requests. */
@@ -39,10 +42,7 @@ export function prepareNotificationWorker(): Promise<ServiceWorkerRegistration |
   }
   if (!registration) {
     registration = (async () => {
-      const scope = new URL(
-        'pocket-notifications/',
-        new URL(APP_BASE, location.origin),
-      );
+      const scope = notificationScope();
       const reg = await navigator.serviceWorker.register(
         new URL('sw.js', scope).href,
         { scope: scope.href, updateViaCache: 'none' },
@@ -97,15 +97,23 @@ export async function enablePocketNotifications(): Promise<
   return permission;
 }
 
-export async function closePocketNotifications(): Promise<void> {
+export async function closePocketNotifications(tag?: string): Promise<void> {
   notificationEpoch++;
-  await clearVisibleNotifications();
+  await clearVisibleNotifications(tag);
 }
 
-async function clearVisibleNotifications(): Promise<void> {
+async function clearVisibleNotifications(tag?: string): Promise<void> {
   try {
-    const reg = registration ? await registration : null;
-    for (const notice of (await reg?.getNotifications()) ?? []) notice.close();
+    let reg = registration ? await registration : null;
+    if (!reg) {
+      const scope = notificationScope().href;
+      const existing = await navigator.serviceWorker?.getRegistration?.(scope);
+      if (existing?.scope === scope) reg = existing;
+    }
+    for (const notice of (await reg?.getNotifications(
+      tag ? { tag } : undefined,
+    )) ?? [])
+      notice.close();
   } catch {
     // Revocation or browser shutdown may make the registration unavailable.
   }
@@ -133,7 +141,7 @@ export async function notifyPocketIfHidden(
   const title = 'SkyDot';
   const options: NotificationOptions = {
     body: test ? '通知已启用。' : body || '有新的会话结果，打开 SkyDot 查看。',
-    tag: 'skydot-pocket-activity',
+    tag: pageTag,
     icon: appNotificationIconUrl,
     data: { url: new URL(withBasePath('/chat'), location.origin).href },
   };
@@ -149,7 +157,7 @@ export async function notifyPocketIfHidden(
   try {
     if (reg) {
       await reg.showNotification(title, options);
-      if (epoch !== notificationEpoch) await clearVisibleNotifications();
+      if (epoch !== notificationEpoch) await clearVisibleNotifications(pageTag);
       return;
     }
   } catch {
@@ -169,7 +177,7 @@ export async function notifyPocketIfHidden(
 const onStorage = (event: StorageEvent) => {
   if (event.key !== PREFERENCE) return;
   enabled = event.newValue === 'enabled';
-  if (!enabled) void closePocketNotifications();
+  if (!enabled) void closePocketNotifications(pageTag);
 };
 if (typeof window !== 'undefined')
   window.addEventListener('storage', onStorage);

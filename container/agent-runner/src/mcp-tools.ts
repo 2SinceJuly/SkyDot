@@ -1178,10 +1178,10 @@ MESSAGING BEHAVIOR - The task output is sent to the user or group.
 \u2022 Agent mode: output is sent via MCP tool or stdout. Use <internal> tags to suppress.
 \u2022 Script mode: stdout is sent as the result. stderr is included on failure.
 
-SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
+SCHEDULE VALUE FORMAT (clock times use schedule_timezone when supplied, otherwise the configured local timezone):
 \u2022 cron: Standard cron expression (e.g., "*/5 * * * *" for every 5 minutes, "0 9 * * *" for daily at 9am LOCAL time)
 \u2022 interval: Milliseconds between runs (e.g., "300000" for 5 minutes, "3600000" for 1 hour)
-\u2022 once: Local time WITHOUT "Z" suffix (e.g., "2026-02-01T15:30:00"). Do NOT use UTC/Z suffix.`,
+\u2022 once: Local date and clock time (e.g., "2026-02-01T15:30:00"). An explicit Z or numeric UTC offset identifies an absolute instant.`,
       {
         prompt: z
           .string()
@@ -1198,7 +1198,14 @@ SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
         schedule_value: z
           .string()
           .describe(
-            'cron: "*/5 * * * *" | interval: milliseconds like "300000" | once: local timestamp like "2026-02-01T15:30:00" (no Z suffix!)',
+            'cron: "*/5 * * * *" | interval: milliseconds like "300000" | once: local timestamp like "2026-02-01T15:30:00" or a timestamp with an explicit UTC offset',
+          ),
+        schedule_timezone: z
+          .string()
+          .max(96)
+          .optional()
+          .describe(
+            'IANA zone for cron or once, e.g. America/New_York. Use the requested local clock time in schedule_value.',
           ),
         execution_type: z
           .enum(['agent', 'script'])
@@ -1329,6 +1336,7 @@ SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
           prompt: args.prompt || '',
           schedule_type: args.schedule_type,
           schedule_value: args.schedule_value,
+          schedule_timezone: args.schedule_timezone,
           context_mode: args.context_mode || 'isolated',
           execution_type: execType,
           targetJid,
@@ -1361,7 +1369,7 @@ SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
             };
           }
           const nextRun = result.nextRun
-            ? ` 下次触发：${formatIsoLocal(result.nextRun as string)}`
+            ? ` 下次触发：${formatIsoLocal(result.nextRun as string, typeof result.schedule_timezone === 'string' ? result.schedule_timezone : undefined)}${typeof result.schedule_timezone === 'string' ? ` (${result.schedule_timezone})` : ''}`
             : '';
           const dup = result.duplicate
             ? '（已存在完全相同的活动任务，未重复创建，返回的是已有任务）'
@@ -1431,6 +1439,7 @@ SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
             prompt: string;
             schedule_type: string;
             schedule_value: string;
+            schedule_timezone?: string | null;
             status: string;
             next_run: string | null;
             revision: number;
@@ -1447,7 +1456,7 @@ SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
           const formatted = tasks
             .map(
               (t) =>
-                `- [${t.id}] rev=${t.revision}${t.deleted_at ? ' [deleted]' : ''} ${t.prompt.slice(0, 50)}... (${t.schedule_type}: ${t.schedule_value}) - ${t.current_run?.status || t.status}, next: ${t.next_run ? formatIsoLocal(t.next_run) : '-'}`,
+                `- [${t.id}] rev=${t.revision}${t.deleted_at ? ' [deleted]' : ''} ${t.prompt.slice(0, 50)}... (${t.schedule_type}: ${t.schedule_value}${t.schedule_timezone ? ` ${t.schedule_timezone}` : ''}) - ${t.current_run?.status || t.status}, next: ${t.next_run ? formatIsoLocal(t.next_run, t.schedule_timezone || undefined) : '-'}`,
             )
             .join('\n');
           return {
@@ -1673,7 +1682,15 @@ SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
           .string()
           .optional()
           .describe(
-            'New schedule value (LOCAL time): cron expr | interval ms | once "2026-02-01T15:30:00" (no Z).',
+            'New schedule value: cron expression | interval milliseconds | once local date and clock time or absolute timestamp.',
+          ),
+        schedule_timezone: z
+          .string()
+          .max(96)
+          .nullable()
+          .optional()
+          .describe(
+            'New IANA schedule zone; null restores the deployment default. You can change only the zone.',
           ),
         context_mode: z
           .enum(['group', 'isolated'])
@@ -1719,6 +1736,7 @@ SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
           'prompt',
           'schedule_type',
           'schedule_value',
+          'schedule_timezone',
           'context_mode',
           'execution_type',
           'script_command',
@@ -1744,7 +1762,7 @@ SCHEDULE VALUE FORMAT (all times are LOCAL timezone):
             };
           }
           const nextRun = result.nextRun
-            ? ` 下次触发：${formatIsoLocal(result.nextRun as string)}`
+            ? ` 下次触发：${formatIsoLocal(result.nextRun as string, typeof result.schedule_timezone === 'string' ? result.schedule_timezone : undefined)}${typeof result.schedule_timezone === 'string' ? ` (${result.schedule_timezone})` : ''}`
             : '';
           return {
             content: [

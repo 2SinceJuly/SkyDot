@@ -1,3 +1,4 @@
+import { expectSessionStatus } from './session-status-helpers';
 // Real Chromium + Cookie-authenticated product HTTP + HTTPS workerd/SQLite.
 // Only model output and the Worker service binding to local Node are fixtures.
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
@@ -43,9 +44,7 @@ async function cloudProductScenario(
   const approvalMode = goalMode || info.title.startsWith('Cloud approval');
   test.setTimeout(goalMode ? 210000 : approvalMode ? 120000 : 90000);
   const repository = fileURLToPath(new URL('../../../', import.meta.url));
-  const root = fs.mkdtempSync(
-    path.join(os.tmpdir(), 'skydot-cloud-browser-'),
-  );
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skydot-cloud-browser-'));
   const webPort = await port(),
     cloudPort = await port();
   const origin = `http://127.0.0.1:${webPort}`,
@@ -401,7 +400,7 @@ async function cloudProductScenario(
     await expect.poll(() => modelRequests).toBe(1);
     if (approvalMode) {
       release?.();
-      await expect(phone.getByLabel('持久执行状态')).toContainText('等待批准');
+      await expectSessionStatus(phone, '等你确认');
       await expect(phone.getByLabel('持久执行审批')).toContainText(
         'CLOUD_BROWSER_ARTIFACT',
       );
@@ -590,7 +589,7 @@ async function cloudProductScenario(
       return;
     }
     for (const page of [computer, phone])
-      await expect(page.getByLabel('持久执行状态')).toContainText('正在执行');
+      await expectSessionStatus(page, '正在处理');
     await phone
       .getByRole('button', { name: '跨设备接续', exact: true })
       .click();
@@ -642,7 +641,7 @@ async function cloudProductScenario(
     await expect(
       phone.getByText('CLOUD_BROWSER_RESULT', { exact: true }),
     ).toHaveCount(1);
-    await expect(phone.getByLabel('持久执行状态')).toContainText('暂未运行');
+    await expectSessionStatus(phone, '暂未运行');
     const after = await (await mobile.request.get(runtimePath)).json();
     expect(
       after.inputs.map((row: { submission_id: number }) => row.submission_id),

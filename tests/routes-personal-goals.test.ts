@@ -42,13 +42,13 @@ const cancel = vi.fn<(id: string) => { success: boolean; error?: string }>();
 
 beforeAll(() => {
   db.initDatabase();
-  for (const id of ['alice', 'bob']) {
+  for (const id of ['alice', 'bob', 'publisher']) {
     db.createUser({
       id,
       username: id,
       password_hash: 'unit-test-hash',
       display_name: id,
-      role: id === 'bob' ? 'admin' : 'member',
+      role: id === 'alice' ? 'member' : 'admin',
       status: 'active',
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -166,6 +166,126 @@ async function linkTask(goal: PersonalGoal) {
 }
 
 describe('Personal Goal API with real signed-session authentication', () => {
+  test('lists only owned, currently authorized artifacts with matching Goal run evidence', async () => {
+    const config = await import('../src/runtime-config.js');
+    const approvals = await import('../src/personal-agent/approval-store.js');
+    const host = await import('../src/host-execution-policy.js');
+    const runtime = (
+      await import('../src/personal-agent/product-runtime.js')
+    ).startProductRuntimeService();
+    vi.stubEnv('SKYDOT_DURABLE_RUNTIME', 'true');
+    db.setRegisteredGroup('web:reports', {
+      name: 'Reports',
+      folder: 'reports',
+      created_by: 'publisher',
+      executionMode: 'host',
+      added_at: new Date().toISOString(),
+      is_home: false,
+    });
+    const provider = config.createProvider({
+      name: 'Receipt test',
+      type: 'third_party',
+      anthropicBaseUrl: 'https://model.invalid',
+      anthropicApiKey: 'synthetic-receipt-test',
+      anthropicModel: 'fixture-model',
+    });
+    config.setDefaultProvider(provider.id);
+    const created = await request(
+      '/',
+      'POST',
+      {
+        workspace_jid: 'web:reports',
+        objective: 'Weekly report',
+        completion_criteria: ['artifact_contains:reader'],
+        runtime: 'node-durable',
+      },
+      'publisher',
+      randomUUID(),
+    );
+    expect(created.status).toBe(201);
+    const { goal } = (await created.json()) as { goal: PersonalGoal };
+    const run = db.claimNextTaskRun('report-check', 60000)!;
+    db.markTaskRunExecutionStarted(run.id, run.lease_owner, run.lease_token);
+    const scope = { goalId: goal.id, runId: run.id, taskId: run.task_id };
+    const records = [1, 2, 3, 4].map((n) => ({
+      n,
+      row: approvals.requestArtifactApproval(
+        goal.session_id!,
+        n,
+        'private reader ' + n,
+        scope,
+      ),
+    }));
+    // Receipt discovery is independent of file I/O. Only the original content route opens a file.
+    for (const { row } of records.slice(0, 3)) {
+      approvals.decideProductApproval(
+        'publisher',
+        row.id,
+        row.parameters_digest,
+        'approve',
+        randomUUID(),
+      );
+      approvals.beginApprovedArtifact(row.id, 'publisher');
+      approvals.finishApprovedArtifact(row.id, 'publisher', true);
+    }
+    goals.settlePersonalGoalExecution(
+      {
+        runId: run.id,
+        sessionId: goal.session_id!,
+        leaseOwner: run.lease_owner,
+        leaseToken: run.lease_token,
+        modelCompleted: true,
+        evidence: [records[0], records[1], records[3]].map(({ n, row }) => ({
+          artifact_id: row.id,
+          content_digest: n === 2 ? 'mismatched digest' : row.content_digest,
+          criteria_matches: [true],
+        })),
+      },
+      () => true,
+      () => {},
+    );
+    const library = async (user: string, query = '') =>
+      (await request('/artifacts' + query, 'GET', undefined, user)).json();
+    const { row } = records[0];
+    const time = approvals.getProductApproval(
+      row.id,
+      'publisher',
+    ).completed_at!;
+    expect(runtime.authorize(goal.session_id!, 'publisher').workspace_jid).toBe(
+      'web:reports',
+    );
+    expect(await library('publisher')).toEqual({
+      hasMore: false,
+      artifacts: [
+        {
+          id: row.id,
+          session_id: goal.session_id,
+          run_position: 1,
+          goal_id: goal.id,
+          workspace_jid: 'web:reports',
+          objective: 'Weekly report',
+          completed_at: time,
+        },
+      ],
+    });
+    const empty = { artifacts: [], hasMore: false };
+    expect(await library('alice')).toEqual(empty);
+    expect(
+      await library(
+        'publisher',
+        '?' + new URLSearchParams({ before: time, id: row.id }),
+      ),
+    ).toEqual(empty);
+    try {
+      host.beginHostPrivilegeRevocation('publisher');
+      expect(await library('publisher')).toEqual(empty);
+    } finally {
+      host.endHostPrivilegeRevocation('publisher');
+      db.cancelTaskRun(run.id);
+      await runtime.close();
+    }
+    expect((await request('/artifacts?id=invalid')).status).toBe(400);
+  });
   test('requires authentication and the explicit rollout flag', async () => {
     expect((await routes.request('/')).status).toBe(401);
     vi.stubEnv('SKYDOT_PERSONAL_GOALS', 'false');

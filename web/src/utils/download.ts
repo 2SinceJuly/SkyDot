@@ -83,13 +83,15 @@ export function downloadTextFile(
 export async function downloadFromUrl(
   url: string,
   filename: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const fullUrl = url.startsWith('http') ? url : withBasePath(url);
-  const res = await fetch(fullUrl, { credentials: 'include' });
+  const res = await fetch(fullUrl, { credentials: 'include', signal });
   if (!res.ok) {
     throw new DownloadError(res.status, await readDownloadErrorMessage(res));
   }
   const blob = await res.blob();
+  signal?.throwIfAborted();
   triggerBlobDownload(blob, filename);
 }
 

@@ -17,6 +17,9 @@
 | 前缀                               | 实现                               | 用途                          |
 | ---------------------------------- | ---------------------------------- | ----------------------------- |
 | `/api/auth`                        | `src/routes/auth.ts`               | 初始化、登录、账户、设备      |
+| `/api/web-push`                    | `src/routes/web-push.ts`           | 设备订阅与 Dot 完成通知       |
+| `/api/dictation`                   | `src/routes/dictation.ts`          | 为本机语音识别下发中文模型    |
+| `/api/personal-inbox`              | `src/routes/personal-inbox.ts`     | 本人收件箱和已授权的回复草稿  |
 | `/api/groups`                      | `src/routes/groups.ts`             | 工作区兼容模型、消息和环境    |
 | `/api/groups`                      | `src/routes/files.ts`              | 工作区文件                    |
 | `/api/groups`                      | `src/routes/agents.ts`             | Runtime Session 与渠道绑定    |
@@ -24,9 +27,11 @@
 | `/api/workspaces`                  | `src/routes/workspaces.ts`         | Agent-first 工作区投影        |
 | `/api/bot-groups`                  | `src/routes/bot-groups.ts`         | 群成员、时间线与回执          |
 | `/api/agent-profiles`              | `src/routes/agent-profiles.ts`     | 产品级 Agent                  |
+| `/api/feed-subscriptions`          | `src/routes/feed-subscriptions.ts` | Dot 的公开来源订阅与增量检查  |
 | `/api/channel-accounts`            | `src/routes/channel-accounts.ts`   | 多渠道账号                    |
 | `/api/config`                      | `src/routes/config.ts`             | Provider、系统与兼容渠道配置  |
 | `/api/tasks`                       | `src/routes/tasks.ts`              | 定时任务和运行                |
+| `/api/tasks/briefing/delivery`     | `src/routes/briefing-delivery.ts`  | 个人简报的定时私聊送达        |
 | `/api/goals`                       | `src/routes/goals.ts`              | Personal Goal 与关联任务控制  |
 | `/api/team-overview`               | `src/routes/team-overview.ts`      | 本人的团队、目标与待处理快照  |
 | `/api/github-goals`                | `src/routes/github-triggers.ts`    | 签名 GitHub 事件与例行任务    |
@@ -48,6 +53,13 @@
 | `/api`                             | `src/routes/monitor.ts`            | 健康、状态和 Docker 构建      |
 | `/api/messages`、`/api/follow-ups` | `src/web.ts`                       | 消息发送和 Follow-up          |
 
+## Dot 的公开来源订阅
+
+- `GET /api/feed-subscriptions?jid=…` 列出本人指定 Dot 的订阅与最近检查结果。
+- `POST /api/feed-subscriptions/preview` 接收 `jid`、公开 HTTPS `source` 与可选的 `keywords` 字符串数组。`POST /api/feed-subscriptions` 使用相同字段确认关注，以当时的内容建立基线。同一 Dot 重复确认同一地址会返回已有订阅。
+- `PATCH /api/feed-subscriptions/:id` 需带当前 `revision` 和 `action`，支持 `check`、`pause`、`resume`、`keywords`。`DELETE /api/feed-subscriptions/:id?revision=…` 取消关注，移除检查记录与去重状态，已投递的聊天消息保留。
+- 每小时读取来源前 64 条，匹配标题或摘要中的任一关键词。单次最多投递 32 篇，余下条目在下次执行时继续投递。来源离线期间已从发布方列表移除的文章无法补取。
+
 ## 认证
 
 Owner 私聊 Mem0 设置使用登录 Cookie，只能读取和修改本人配置：
@@ -61,6 +73,22 @@ Owner 私聊 Mem0 设置使用登录 Cookie，只能读取和修改本人配置�
 Durable Session approvals use authenticated `GET /api/groups/:jid/sessions/:sessionId/approvals` and `POST /api/groups/:jid/sessions/:sessionId/approvals/:approvalId`. A decision requires `{ parametersDigest, decision: "approve" | "deny", requestId }`; it is bound to the exact displayed intent and current owner/workspace/Host policy. `GET .../artifacts/:artifactId` returns verified completed content only. Unknown/conflicting decisions return `409`; no approval is inferred from retries or model output. These APIs currently authorize only exclusive private-artifact creation, not arbitrary tool writes.
 
 With both Goal and Durable rollout flags enabled, `POST /api/goals` in an authorized Host workspace without a supplied Session atomically provisions its Session/task and returns the existing Scheduler's initial run receipt. The original creation key is retained across retries. `GET /api/goals/:id` includes frozen execution snapshots, verified artifact evidence and `managed_execution`; default managed delivery is the owned Session/workspace. Pause retains the original run, resume reclaims it, and cancel revokes pending consent. Natural-language completion requires explicit revision-bound confirmation after verified evidence exists; literal `artifact_contains:TEXT` conditions are evaluated against the actual artifact. Existing non-Durable/manual tasks retain their previous APIs.
+
+`GET /api/goals/artifacts` 按保存时间倒序返回最多 20 项成果元数据及 `hasMore`。下一页传入末项的 `completed_at` 与 `id` 作为 `before`、`id` 参数。条目来自本人可访问工作区内仍获授权的会话，已完成审批的内容摘要须匹配来源目标执行回执。正文沿用 `GET /api/groups/:jid/sessions/:sessionId/artifacts/:artifactId` 核对实际私有文件。
+
+### 对话本机听写
+
+主对话和子对话均可使用本机听写。浏览器原生识别要求安全上下文及设备语言包。也可手动加载中文离线模型，使用浏览器麦克风录制单段语音，在设备上生成可编辑文字。[离线识别组件许可](../web/public/licenses/vosk.txt)
+
+`GET /api/dictation/models/vosk-model-small-cn-0.22.zip` 需要登录。用户首次加载时，服务端从 Alpha Cephei 下载同名公开模型并核对 SHA-256。无法联网的部署可将官方压缩包预置在 `data/cache/dictation/`；文件大小为 43,898,754 字节，SHA-256 为 `3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba`。该接口只下发模型文件，音频由浏览器处理。[官方模型说明与许可](https://alphacephei.com/vosk/models)
+
+在聊天输入区打开「本机听写 → 导入录音」可选取设备上的音频。浏览器先检查时长和大小，再在本机转写并提供逐段回听。每个文件最长 15 分钟，最大 40 MB。用户选中的文字在确认后加入当前草稿，文件和未选片段留在设备上。
+
+### 连续语音对话
+
+在个人 Dot 聊天页打开「对话详情 → 语音对话」。开始前需准备中文离线模型、麦克风权限和设备朗读音色。每次开始会使用独立对话记录，位于 Dot 的历史列表中。停顿或点击「结束说话」后发送识别文字。答复播放完毕后可继续说话，静音和离开页面都会关闭麦克风。
+
+语音对话按普通对话调用 `POST /api/messages`，使用已有请求标识重试。`GET /api/groups/:jid/messages?agentId=<sessionId>&replyTo=<messageId>` 按所属会话查找该输入的最终答复，返回 `{reply: {id, content} | null}`。工作区权限和会话归属检查与消息读取一致。
 
 ### Durable 产品 Session（可选 Host rollout）
 
@@ -130,12 +158,19 @@ Public：
   `data/extra/` 和任务运行历史
 - `POST /api/groups/:jid/reset-owner`，admin break-glass
 - `GET /api/groups/:jid/messages`
+- 同一路由接受 `search`（1–120 个字符）查找这段对话的普通消息正文。可传 `agentId` 选择会话。搜索按字面匹配，单次检查一批历史，返回 `hits` 和 `next`。继续查找时将 `next.id`、`next.chatJid` 作为 `beforeId`、`beforeJid` 原样传回；历史位置失效时返回 409。
+- `GET /api/groups/:jid/messages?library=images|files|links` 按图片、工作区上传文件或外部链接浏览当前会话。可传 `agentId`。每次检查最多 24 条消息，返回 `items` 与可继续的 `next`，游标沿用正文查找的格式。
+- `library=source|image|file|link` 结合 `sourceJid`、`sourceId` 重新读取已有资料。图片、文件和外链还需要列表中的 `index`。原消息带相邻可读正文，文件下载的是对应工作区路径的当前版本。旧聊天仅保留文件名时只能回溯原消息。处理入口见 `src/routes/conversation-library.ts`。
 - `DELETE /api/groups/:jid/messages/:messageId`
 - `GET|PUT /api/groups/:jid/env`
 - `GET|PUT /api/groups/:jid/mcp`，仅兼容旧客户端
 - `POST /api/messages`
 - `GET /api/follow-ups`
 - `POST /api/follow-ups/:messageId/action`
+
+普通主对话和子对话的 `POST /api/messages` 可使用 `requestId` 或 `Idempotency-Key`。同一账号应在丢失确认时重用原标识及参数，服务将返回原消息 ID。同一标识更改目标、内容、附件或排队方式会返回 409。主动再次发送相同内容时使用新标识。回执保存参数摘要；若部署清理了回执内容，先查阅对话再决定是否另发。
+
+服务器确认旧标识对应另一份已提交的参数时，409 带有 `WEB_INPUT_CHANGED`。浏览器用它恢复升级前的未确认草稿，换图或更换接收者后的输入可单独提交。回执内容已清理时继续保留原标识。
 
 `POST /api/messages` 可以携带 Web 附件和 Runtime Session 标识。`/clear` 会进入与
 `reset-session` 相同的 owner 级破坏性检查。
@@ -185,6 +220,26 @@ HTTP 状态为 409；请求不会停止现有 Runner，也不会修改绑定。
 `GET /api/browse/directories?purpose=mount` 浏览服务器目录；未配置有效 allowlist
 时该入口 fail-closed。
 
+### 关闭页面后的 Dot 完成提醒
+
+用户可以在当前 Web Dot 主对话打开「跨设备接续」的安装与通知设置，为当前设备启用后台完成提醒。每个 Dot 独立选择。服务端收到主对话正常完成事件后发出一次通知。子会话、定时任务、失败和停止事件不在订阅范围内。
+
+- `GET /api/web-push/key` 返回当前登录的 VAPID 公钥。浏览器需要 HTTPS（本机开发可使用 localhost）、Service Worker、PushManager 和通知权限。
+- `POST /api/web-push/subscribe` 接受 `{jid,subscription}`，设备通过其推送服务接收加密随机凭据，再以原登录调用 `POST /api/web-push/confirm` 激活。服务端支持使用 Google FCM 或 Mozilla Push 订阅端点的浏览器。管理员可通过 `SKYDOT_WEB_PUSH_CONTACT` 指定 VAPID 联系地址（HTTPS URL 或 mailto 地址）。
+- `POST /api/web-push/status` 和 `POST /api/web-push/unsubscribe` 接受 `{jid,endpoint}`，返回 `off`、`pending` 或 `on`。退出登录会撤销该登录登记的所有设备。
+- 通知仅携带加密的事件类型和随机凭据。设备显示前调用 `POST /api/web-push/claim`，点击后调用 `POST /api/web-push/open`，均需原登录和当前工作区权限。锁屏仅显示通用文案，打开后才进入相应对话。投递依赖网络和浏览器推送服务；网关失败不会重跑工作，也不会重放失败的通知。
+
+### 个人邮箱
+
+在自己的 Web Dot 主对话展开输入框的附件菜单，选择「个人邮箱」。可使用供应商提供的应用专用密码连接 QQ 邮箱、Gmail 或 iCloud 邮箱。管理员可以设置 `SKYDOT_IMAP_SERVERS`，以逗号分隔允许的自托管 `hostname[:port]`。默认端口是 993；显式端口可用 993 或 1024–65535。所有连接都校验 TLS 证书，私有 CA 可通过宿主 Node 的 `NODE_EXTRA_CA_CERTS` 配置。
+
+- `GET|PUT|DELETE /api/personal-inbox/account` 读取、验证后保存或撤销当前账号的连接。PUT 接受 `{server,username,password}`；返回的连接标识在每次重新连接后更新。应用专用密码仅在服务端加密保存。
+- `POST /api/personal-inbox/messages` 接受 `{jid,accountId}`，返回收件箱当前的 UIDVALIDITY 和最近 20 封邮件的摘要。邮件正文和附件不进入列表。
+- `POST /api/personal-inbox/message` 接受 `{jid,accountId,validity,uid}`，仅获取选中邮件的文字正文，最长 12,000 字符。界面优先使用纯文字，只有 HTML 时转成文字。附件不会取回，读取保留未读标记。
+- `PUT /api/personal-inbox/drafts/grant` 接受 `{jid,accountId,expectedVersion,enabled}`。每个连接默认只读。本人可以开启或撤销保存回复草稿的权限，重新授权会换发标识。
+- `POST /api/personal-inbox/drafts/check` 使用 `{jid,accountId,validity,uid,grant}` 核对原邮件和正式草稿箱。`POST /api/personal-inbox/drafts/save` 还需用户核对的 `to`、`subject` 和 `body`。只将这封回复以 `\Draft` 标记追加至服务端声明的唯一草稿箱。服务端保存每封原邮件的加密回执。若远端应答丢失，可再次核对并在邮件客户端中继续编辑。同一连接不会自动重复写入，撤销授权后之前已保存的草稿仍留在邮箱。
+- 用户点击「准备摘要」或「草拟回复」时会重新确认连接与邮件仍可读取，选中内容追加到当前输入框。只有本人发送草稿后内容才会交给 Dot。断开连接会移除已保存凭据，供应商处的应用专用密码可由本人另行撤销。
+
 ## 文件
 
 - `GET|POST /api/groups/:jid/files`
@@ -231,11 +286,14 @@ HTTP 状态为 409；请求不会停止现有 Runner，也不会修改绑定。
 ## Agent Profiles
 
 - `GET|POST /api/agent-profiles`
+- `GET /api/agent-profiles/:id/template` 读取本人已保存的自定义 Dot 角色模板。第 1 版包含名称、四段角色文字和简单头像字段。
+- `POST /api/agent-profiles/import-template` 接收 `template` 和当前确认账号 `expected_owner`。首次导入返回 `201`，重复导入相同内容及名称返回已有 Dot 与 `replayed: true`。归档后可以重新导入。
 - `POST /api/agent-profiles/generate`
 - `PATCH|DELETE /api/agent-profiles/:id`
 - `POST|DELETE /api/agent-profiles/:id/avatar`
 - `POST /api/agent-profiles/:id/refine-prompt`
 - `GET /api/agent-profiles/:id/workspaces`
+- `GET /api/agent-profiles/:id/chat-entry?attachment=image` 返回当前账号可访问的主对话入口，`destination.accepts_images` 表示该入口此时能否接收图片。
 - `GET /api/agent-profiles/:id/prompt-versions`
 - `POST /api/agent-profiles/:id/prompt-versions/:version/restore`
 - `POST /api/agent-profiles/:id/effective-capabilities`
@@ -364,7 +422,15 @@ Legacy 渠道 facade 位于 `/api/config/user-im/*`，涵盖飞书、Telegram、
 ## 定时任务
 
 - `GET|POST /api/tasks`
+- `GET /api/tasks/briefing?tz=Asia%2FShanghai` 按所选时区返回当前用户的待处理事项、近期运行和今日安排。
+- `GET|PUT|DELETE /api/tasks/briefing/delivery` 管理当前用户的定时简报。读取返回可选私人 Dot 与当前计划。保存接受 `chatJid`、`frequency`（`daily` 或 `weekdays`）、`time`（24 小时制 `HH:mm`）、IANA `timeZone` 以及 `status`（`active` 或 `paused`）。删除取消计划。每个本地日期最多投递一次。
+- `GET /api/tasks/action-items?chatJid=…&messageId=…` 读取本人的私人 Web 对话或独立会话中的一条已保存正文，返回可选择的原文行、行号和校验摘要。单条正文最多 64 KiB，最多读取 500 行，单个行动项最多 1200 个字符。
+- 在 `POST /api/tasks` 中传入 `action_source: { chatJid, messageId, line, hash }`，以及核对过的 `prompt` 和将来的一次性执行时间，创建个人主工作区的独立任务。相同来源行重复提交返回已有任务。已进回收站的任务可以恢复。
+- `GET /api/tasks/:id/message-source` 复核任务及来源对话访问权、选中行摘要，返回该行和前后最多两行。来源变化或不可见时返回 404。
 - `GET /api/tasks/attention`：当前用户被阻断或等待确认的持久工作，不依赖 Personal Goals
+- `GET /api/tasks/briefing?tz=Asia%2FShanghai` 读取当前用户在设备时区的今日简报。返回 `asOf`、昨天起点 `since`、明天起点 `nextDay`，以及待处理工作 `attention`、每项任务最近的结束记录 `runs`、今日剩余安排 `upcoming`。三个同名可选页码参数均从 1 开始，各栏返回 `items`、`total`、`page`、`pages`。无效时区或页码返回 400。
+
+创建任务时 `chat_jid` 可指向有权使用的工作区。服务端从该工作区解析 `group_folder`，显式传入的目录须相符。省略目标时使用个人主工作区。Web 日历邀请在浏览器读取所选场次，将用户确认后的提示词与绝对时间提交为已有的 `once` 任务。
 
 `SKYDOT_DURABLE_MAIN=true`（同时需要 `SKYDOT_DURABLE_RUNTIME=true` 和 Host 工作区）让还没有助手回复的主会话改走 Pi Durable，并在界面上打开那条对话。已经有编码助手回复的主会话保持原路径。`SKYDOT_CLOUD_MAX_MODEL_STEPS` 可把新的 Cloud 会话步数上限从 24 调到 1–64。自动批准的只读电脑调用不计入每会话 100 条 MCP 审批上限。
 
@@ -381,6 +447,10 @@ Legacy 渠道 facade 位于 `/api/config/user-im/*`，涵盖飞书、Telegram、
 
 写入使用 revision 或 idempotency key 防止并发覆盖和重复运行。运行状态与通知状态
 分开持久化；通知失败不会重新执行任务主体。
+
+cron 和 once 可携带 `schedule_timezone`，例如 `America/New_York`。cron 按选定地区的钟点计算。一次性日期 `2030-01-10T09:00:00` 在纽约对应 `14:00Z`。带 `Z` 或 UTC 偏移的值直接指定绝对时刻。遇到夏令时导致一次性当地时间不存在或出现两次时，请换一个当地时间或提供明确偏移。
+
+PATCH 只传时区也会重算下一次执行，显式传 `null` 恢复默认。省略字段保留既有定义。旧 cron 继续使用服务器配置，旧一次性日期沿用既有解释，固定间隔按毫秒推进。数据库与运行记录的 `next_run` 和 `scheduled_for` 都使用 UTC。
 
 任务定义不设置每用户数量配额。`prompt` 与 `script_command` 有长度上限，AI 输入
 和解析结果、REST 与 MCP `schedule_task` / `update_task` 使用同一组上限，超出即
@@ -703,7 +773,9 @@ v79 增加后端 Goal 执行授权账本，尚不开放 Goal 的 Cloud 创建入
 再选择已有 Web 工作区作为存储关联，普通建群不再要求选择“对话环境”。执行可用时，服务端使用所选 Dot 已有配置补齐基础文本对话，默认工具为空；模型未就绪不阻止保存名单。
 普通聊天和开启讨论无需逐个配置范围/模型授权；文件与工具等额外能力仍通过高级设置单独授予。
 `GET /api/bot-groups/:id?before_seq=N&limit=50` 返回权威快照与有序分页，含 epoch/revision/last_seq。
-`POST .../:id/messages` 使用 `{content,mentions?:profileId[]}`；作者来自登录身份。
+普通群消息通过 `POST .../:id/messages` 提交 `{content,mentions?:profileId[],dispatch?:boolean}`。作者来自登录身份。
+定向回复提交 `{content,reply_to:{message_id,member_id,member_revision},dispatch?:boolean}`。群消息 ID 和当前接收成员的 ID、版本来自同一群快照。服务端读取原发言并生成署名摘录，接收者可与原发言者不同。定向回复只允许一个接收者，收件人选择独立于正文中的 @ 文本。
+若开启执行会加入多人讨论，返回 `BOT_GROUP_REPLY_WOULD_DISCUSS`。使用 `dispatch:false` 可只记录定向回复。成员版本改变后，需重新选择接收者；响应不确定时使用原幂等标识重试。
 `POST .../:id/members` 添加已有用户或本人 Bot；`PATCH .../:id/members/:memberId` 更新状态/角色/范围。
 `PATCH .../:id` 更新名称/说明或归档。配置变更要求 `expected_revision`。
 所有写入要求 `Idempotency-Key`，同用户同键绑定完整操作、群与参数；重复提交返回原始回执与当前快照。

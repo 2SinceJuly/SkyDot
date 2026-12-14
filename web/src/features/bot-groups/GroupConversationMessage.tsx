@@ -23,6 +23,7 @@ export function GroupConversationMessage({
   actor,
   grouped,
   verified,
+  onReply,
   children,
 }: {
   message: BotGroupMessage;
@@ -30,10 +31,15 @@ export function GroupConversationMessage({
   actor?: string;
   grouped: boolean;
   verified: boolean;
+  onReply?: (
+    message: BotGroupMessage,
+    member: BotGroupSnapshot['members'][number],
+  ) => void;
   children: ReactNode;
 }) {
   const [details, setDetails] = useState(false);
   const [savingFeedback, setSavingFeedback] = useState(false);
+  const replying = useRef(false);
   const actions = useRef<HTMLButtonElement>(null);
   const author =
     message.author_kind === 'user' && message.author_id === actor
@@ -120,9 +126,25 @@ export function GroupConversationMessage({
           <DropdownMenuContent
             align="end"
             onCloseAutoFocus={(event) => {
-              if (details) event.preventDefault();
+              if (details || replying.current) event.preventDefault();
+              if (replying.current && member?.available)
+                onReply?.(message, member);
+              replying.current = false;
             }}
           >
+            {message.author_kind === 'bot' &&
+              onReply &&
+              member?.available &&
+              message.content.trim() && (
+                <DropdownMenuItem
+                  className="min-h-11"
+                  onSelect={() => {
+                    replying.current = true;
+                  }}
+                >
+                  回复这条发言
+                </DropdownMenuItem>
+              )}
             {message.author_kind === 'bot' && (
               <>
                 <DropdownMenuItem

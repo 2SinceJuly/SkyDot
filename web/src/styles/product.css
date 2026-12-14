@@ -94,7 +94,7 @@ html:root.theme-neutral {
   --text-primary: var(--fg);
   --text-secondary: var(--muted);
   /* Meta is decorative/large-label gray; small text must pass 4.5:1. */
-  --text-tertiary: #75746f;
+  --text-tertiary: #72716c;
   --action: var(--accent);
   --action-hover: var(--accent-hover);
   --action-foreground: var(--accent-on);

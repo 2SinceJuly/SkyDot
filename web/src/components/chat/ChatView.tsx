@@ -32,6 +32,7 @@ import {
 } from '../../stores/chat';
 import { useAuthStore } from '../../stores/auth';
 import { MessageList } from './MessageList';
+import type { MessageQuote } from '../../lib/message-presentation';
 import { MessageInput } from './MessageInput';
 import { FilePanel } from './FilePanel';
 import { ContainerEnvPanel } from './ContainerEnvPanel';
@@ -75,6 +76,8 @@ const TerminalPanel = lazy(() =>
   import('./TerminalPanel').then((m) => ({ default: m.TerminalPanel })),
 );
 import { ImBindingDialog } from './ImBindingDialog';
+import { HistorySearch } from './HistorySearch';
+import { ConversationLibrary } from './ConversationLibrary';
 import { SessionSidebar } from './SessionSidebar';
 import { showToast } from '../../utils/toast';
 import {
@@ -84,7 +87,9 @@ import {
 import { CHANNEL_LABEL } from '../settings/channel-meta';
 import { getAgentProfileDisplayName } from '../../utils/agent-product';
 import { normalizeInteractionMode } from '../../lib/interaction-mode';
+import { FeedSubscriptions } from './FeedSubscriptions';
 import { WorkspaceInteractionModeDialog } from './WorkspaceInteractionModeDialog';
+import { VoiceCallDialog } from './VoiceCallDialog';
 
 /** Sentinel value for binding the main conversation (vs. a specific agent) */
 const MAIN_BINDING = '__main__' as const;
@@ -454,6 +459,22 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
         }),
     [agents, agentStreaming, agentWaiting],
   );
+  const conversationKey = isConversationTab ? followUpChatJid : groupJid;
+  const [pendingQuote, setPendingQuote] = useState<
+    (MessageQuote & { conversation: string }) | null
+  >(null);
+  const quote =
+    pendingQuote?.conversation === conversationKey ? pendingQuote : null;
+  const selectQuote = useCallback(
+    (selection: MessageQuote) => {
+      setPendingQuote({ ...selection, conversation: conversationKey });
+    },
+    [conversationKey],
+  );
+  const clearQuote = () => {
+    // A late send acknowledgement must not discard a newer selection.
+    setPendingQuote((current) => (current === quote ? null : current));
+  };
   const mainConversationLabel = group?.is_my_home ? '直接对话' : '当前对话';
   const currentContextName =
     activeAgentTab && isConversationTab && activeAgent
@@ -1107,7 +1128,7 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
     >
       <div className={cn('min-w-0 flex-1 flex-col', 'flex')}>
         {/* Header */}
-        <div className="flex items-center gap-3 px-6 py-4 max-lg:px-4 max-md:px-2 max-md:gap-1 max-lg:py-2.5 max-lg:bg-background/60 max-lg:backdrop-blur-xl max-lg:saturate-[1.8] max-lg:border-border/40">
+        <div className="relative z-10 flex items-center gap-3 px-6 py-4 max-lg:px-4 max-md:px-2 max-md:gap-1 max-lg:py-2.5 max-lg:bg-background/60 max-lg:backdrop-blur-xl max-lg:saturate-[1.8] max-lg:border-border/40">
           {onBack && (
             <button
               onClick={handleBackAction}
@@ -1155,7 +1176,50 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
             </h2>
             <details className="chat-technical-summary">
               <summary>对话详情</summary>
-              <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                {(!activeAgentTab || isConversationTab) && (
+                  <HistorySearch
+                    key={JSON.stringify([
+                      currentUser?.id,
+                      groupJid,
+                      activeAgentTab,
+                    ])}
+                    groupJid={groupJid}
+                    agentId={activeAgentTab}
+                  />
+                )}
+                {(!activeAgentTab || isConversationTab) && (
+                  <ConversationLibrary
+                    key={
+                      'library:' +
+                      JSON.stringify([
+                        currentUser?.id,
+                        groupJid,
+                        activeAgentTab,
+                      ])
+                    }
+                    groupJid={groupJid}
+                    agentId={activeAgentTab}
+                  />
+                )}
+                {currentUser &&
+                  canModifyWorkspaceConfig &&
+                  group.kind !== 'feishu' &&
+                  (group.agent_profile_id || group.is_my_home) && (
+                    <VoiceCallDialog
+                      key={
+                        currentUser.id +
+                        ':' +
+                        groupJid +
+                        ':' +
+                        (activeAgentTab ?? '')
+                      }
+                      owner={currentUser.id}
+                      jid={groupJid}
+                      folder={group.folder}
+                      name={agentProfileLabel}
+                    />
+                  )}
                 <span className="truncate">{contextSummary}</span>
                 {group.execution_mode && (
                   <>
@@ -1213,6 +1277,17 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                           </span>
                         ))}
                     </>
+                  )}
+                {!activeAgentTab &&
+                  groupJid.startsWith('web:') &&
+                  !!currentUser &&
+                  canModifyWorkspaceConfig &&
+                  (group.execution_mode !== 'host' ||
+                    currentUser.role === 'admin') && (
+                    <FeedSubscriptions
+                      key={currentUser.id + '/' + groupJid}
+                      jid={groupJid}
+                    />
                   )}
                 {canModifyWorkspaceConfig && (
                   <button
@@ -1348,29 +1423,34 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                   agentAvatarColor={group?.agent_profile_avatar_color}
                   agentAvatarShape={group?.agent_profile_avatar_shape}
                   interactionMode={interactionMode}
+                  onQuote={selectQuote}
                   onSend={(content) => {
                     handleActiveAgentSend(content);
                   }}
-                />
-                {activeAgent?.runtime_kind === 'pi-durable' && (
-                  <DurableInlineStatus
-                    key={activeAgentTab}
-                    jid={groupJid}
-                    sessionId={activeAgentTab}
-                    dotName={agentProfileLabel}
-                    onContinue={() => {
-                      void handleActiveAgentSend('继续');
-                    }}
-                    onRetry={() => {
-                      void handleActiveAgentSend('重试');
-                    }}
-                  />
-                )}
+                >
+                  {activeAgent?.runtime_kind === 'pi-durable' && (
+                    <DurableInlineStatus
+                      key={activeAgentTab}
+                      jid={groupJid}
+                      sessionId={activeAgentTab}
+                      dotName={agentProfileLabel}
+                      onContinue={() => {
+                        void handleActiveAgentSend('继续');
+                      }}
+                      onRetry={() => {
+                        void handleActiveAgentSend('重试');
+                      }}
+                    />
+                  )}
+                </MessageList>
                 <ConversationDock>
                   <MessageInput
+                    quote={quote}
+                    onClearQuote={clearQuote}
                     onSend={handleActiveAgentSend}
                     groupJid={groupJid}
                     contextLabel={currentContextName}
+                    draftJid={followUpChatJid}
                     isRunning={currentContextWaiting}
                     onStop={
                       agentStreaming[activeAgentTab]?.interrupted
@@ -1420,13 +1500,18 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
                   agentAvatarColor={group?.agent_profile_avatar_color}
                   agentAvatarShape={group?.agent_profile_avatar_shape}
                   interactionMode={interactionMode}
+                  onQuote={selectQuote}
                   onSend={(content) => handleSend(content)}
-                />
-                <MainComputerApprovals key={groupJid} jid={groupJid} />
+                >
+                  <MainComputerApprovals key={groupJid} jid={groupJid} />
+                </MessageList>
                 <ConversationDock>
                   <MessageInput
+                    quote={quote}
+                    onClearQuote={clearQuote}
                     onSend={handleSend}
                     groupJid={groupJid}
+                    personalInbox
                     isRunning={currentContextWaiting}
                     onStop={
                       mainInterrupted

@@ -4,6 +4,7 @@ import { api, apiFetch, type ApiError } from '../../api/client';
 import { pendingInputRequest } from '../../utils/input-receipts';
 import { extractErrorMessage } from '../../utils/error';
 import { Button } from '../ui/button';
+import { MemoryDownloadButton } from '../common/MemoryDownloadButton';
 
 type Entry = {
   recallable: boolean;
@@ -391,6 +392,7 @@ export function PersonalMemory({
             </p>
           )}
           <div className="flex flex-wrap gap-2">
+            <MemoryDownloadButton item={entry.item} />
             <Button
               className="min-h-11"
               variant="outline"

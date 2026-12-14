@@ -4,6 +4,7 @@ import {
   discussionView,
   discussionMentionLimit,
 } from './discussion-store.js';
+import { groupReplyText } from './reply.js';
 import { botGroupMessageType } from './message-projection.js';
 import {
   admitGroupMessageHandoffs,
@@ -870,14 +871,46 @@ export function postBotGroupMessage(
       throw new BotGroupError('BOT_GROUP_MESSAGE_LIMIT', 429);
     const dispatch =
       process.env.SKYDOT_BOT_HANDOFFS === 'true' && input.dispatch !== false;
-    const mentions = dispatch
-      ? canonicalHandoffMentions(
-          groupId,
-          input.content,
-          input.mentions,
-          discussionMentionLimit(groupId),
-        )
-      : input.mentions;
+    let content = input.content;
+    let mentions = input.mentions;
+    const reply = input.reply_to;
+    if (reply) {
+      if (mentions.length)
+        throw new BotGroupError('BOT_HANDOFF_MENTION_CONFLICT', 400);
+      const record = db()
+        .prepare('SELECT * FROM bot_group_messages WHERE group_id=? AND id=?')
+        .get(groupId, reply.message_id) as StoredMessage | undefined;
+      const source = record && message(record);
+      if (
+        !source ||
+        source.author_kind !== 'bot' ||
+        source.message_type !== 'conversation' ||
+        !source.content.trim()
+      ) {
+        throw new BotGroupError('BOT_GROUP_REPLY_SOURCE_UNAVAILABLE', 400);
+      }
+      const target = members(groupId).find(
+        (row) =>
+          row.id === reply.member_id &&
+          row.kind === 'bot' &&
+          row.state === 'active',
+      );
+      if (!target || target.revision !== reply.member_revision)
+        throw new BotGroupError('BOT_GROUP_REPLY_MEMBER_CHANGED');
+      if (input.dispatch && (!dispatch || member.role !== 'owner'))
+        throw new BotGroupError('BOT_GROUP_REPLY_AUTHORITY_CHANGED', 403);
+      mentions = [target.subject_id];
+      content = groupReplyText(source, input.content);
+      if (content.length > 16000)
+        throw new BotGroupError('BOT_GROUP_REPLY_TOO_LONG', 400);
+    } else if (dispatch) {
+      mentions = canonicalHandoffMentions(
+        groupId,
+        content,
+        mentions,
+        discussionMentionLimit(groupId),
+      );
+    }
     for (const id of mentions) {
       const bot = members(groupId).find(
         (row) =>
@@ -891,6 +924,7 @@ export function postBotGroupMessage(
     if (dispatch && member.role === 'owner') {
       const settings = getDiscussionSettings(groupId);
       const discusses =
+        !reply &&
         settings?.enabled &&
         (!mentions.length ||
           (settings.policy === 'relay-v1' &&
@@ -906,10 +940,23 @@ export function postBotGroupMessage(
           : groupChatTargets(groupId, mentions),
       );
     }
-    const receipt = append(groupId, actorId, input.content, null, mentions);
+    const receipt = append(
+      groupId,
+      actorId,
+      content,
+      null,
+      mentions,
+      reply ? { reply_to: reply } : {},
+    );
     if (
       dispatch &&
-      !admitDiscussionForMessage(actorId, groupId, receipt.message_id, mentions)
+      !admitDiscussionForMessage(
+        actorId,
+        groupId,
+        receipt.message_id,
+        mentions,
+        !!reply,
+      )
     )
       admitGroupMessageHandoffs(actorId, groupId, receipt.message_id);
     return receipt;

@@ -801,10 +801,14 @@ export type HostPrivateScope = {
   ownerId: string;
   recordId: string;
   purpose:
+    | 'builtin.task.binding'
+    | 'personal.inbox.imap'
     | 'mcp.call.arguments'
     | 'mcp.call.result'
     | 'mcp.attachment'
     | 'observability.langfuse.credentials'
+    | 'webpush.subscription'
+    | 'webpush.signing-key'
     | 'mem0.owner.credential'
     | 'mem0.recall.snapshot'
     | 'mem0.capture.intent';
@@ -816,10 +820,14 @@ function privateScopeAad(scope: HostPrivateScope): Buffer {
     !scope.recordId ||
     scope.recordId.length > 256 ||
     ![
+      'builtin.task.binding',
+      'personal.inbox.imap',
       'mcp.call.arguments',
       'mcp.call.result',
       'mcp.attachment',
       'observability.langfuse.credentials',
+      'webpush.subscription',
+      'webpush.signing-key',
       'mem0.owner.credential',
       'mem0.recall.snapshot',
       'mem0.capture.intent',

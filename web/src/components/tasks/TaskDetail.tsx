@@ -1,3 +1,4 @@
+import { TaskMessageSource } from './TaskMessageSource';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, Eye, Pencil, RefreshCw, X } from 'lucide-react';
@@ -8,6 +9,7 @@ import {
   INTERVAL_UNITS,
   formatContextMode,
   formatInterval,
+  formatTaskClock,
   decomposeInterval,
   toggleNotifyChannel,
 } from '../../utils/task-utils';
@@ -25,6 +27,7 @@ import {
   CHANNEL_LABEL,
   formatGroupLabel,
 } from '../settings/channel-meta';
+import { TaskTimezoneField } from './TaskTimezoneField';
 import { MarkdownRenderer } from '../chat/MarkdownRenderer';
 import {
   Dialog,
@@ -180,6 +183,7 @@ export function TaskDetail({ task }: TaskDetailProps) {
     script_command: task.script_command || '',
     schedule_type: task.schedule_type,
     schedule_value: task.schedule_value,
+    schedule_timezone: task.schedule_timezone ?? '',
     notify_channels: task.notify_channels ?? null,
     chat_jid: task.chat_jid,
     execution_mode: (task.execution_type === 'script'
@@ -204,6 +208,7 @@ export function TaskDetail({ task }: TaskDetailProps) {
         script_command: task.script_command || '',
         schedule_type: task.schedule_type,
         schedule_value: task.schedule_value,
+        schedule_timezone: task.schedule_timezone ?? '',
         notify_channels: task.notify_channels ?? null,
         chat_jid: task.chat_jid,
         execution_mode: (task.execution_type === 'script'
@@ -231,6 +236,12 @@ export function TaskDetail({ task }: TaskDetailProps) {
         editForm.schedule_type === 'interval' && intervalNum
           ? String(parseInt(intervalNum, 10) * parseInt(intervalUnit, 10))
           : editForm.schedule_value;
+      const timezone =
+        editForm.schedule_type === 'interval'
+          ? null
+          : editForm.schedule_timezone.trim() || null;
+      if (timezone !== (task.schedule_timezone ?? null))
+        fields.schedule_timezone = timezone;
       if (effectiveValue !== task.schedule_value)
         fields.schedule_value = effectiveValue;
       // notify_channels: compare serialized
@@ -278,6 +289,7 @@ export function TaskDetail({ task }: TaskDetailProps) {
       script_command: task.script_command || '',
       schedule_type: task.schedule_type,
       schedule_value: task.schedule_value,
+      schedule_timezone: task.schedule_timezone ?? '',
       notify_channels: task.notify_channels ?? null,
       chat_jid: task.chat_jid,
       execution_mode: (task.execution_type === 'script'
@@ -330,6 +342,10 @@ export function TaskDetail({ task }: TaskDetailProps) {
 
   const formatScheduleValue = (type: string, value: string) => {
     if (type === 'interval') return formatInterval(value);
+    if (type === 'once' && task.schedule_timezone)
+      return /(?:Z|[+-]\d\d:?\d\d)$/i.test(value)
+        ? formatTaskClock(value, task.schedule_timezone)
+        : value.replace('T', ' ');
     if (type === 'once') return formatDate(value);
     return value; // cron — show raw expression
   };
@@ -497,6 +513,10 @@ export function TaskDetail({ task }: TaskDetailProps) {
         )}
       </div>
 
+      {task.id.startsWith('chat-action-') && (
+        <TaskMessageSource key={task.id} taskId={task.id} />
+      )}
+
       {/* Schedule Details */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div>
@@ -572,7 +592,7 @@ export function TaskDetail({ task }: TaskDetailProps) {
               )}
               {editForm.schedule_type === 'cron' && (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  格式: 分 时 日 月 星期（北京时间）
+                  格式：分 时 日 月 星期
                 </p>
               )}
             </>
@@ -589,10 +609,37 @@ export function TaskDetail({ task }: TaskDetailProps) {
           )}
         </div>
 
+        {(editing ? editForm.schedule_type : task.schedule_type) !==
+          'interval' &&
+          (editing ? (
+            <TaskTimezoneField
+              value={editForm.schedule_timezone}
+              onChange={(value) =>
+                setEditForm({ ...editForm, schedule_timezone: value })
+              }
+              fallback="服务端默认时区"
+            />
+          ) : (
+            <div>
+              <div className="text-xs text-muted-foreground mb-1">任务时区</div>
+              <div className="text-sm text-foreground break-words">
+                {task.schedule_timezone || '默认时区'}
+              </div>
+            </div>
+          ))}
+        {task.status === 'paused' &&
+          !task.schedule_value &&
+          task.last_result && (
+            <p role="alert" className="text-sm text-destructive">
+              {task.last_result}
+            </p>
+          )}
         <div>
           <div className="text-xs text-muted-foreground mb-1">下次运行</div>
           <div className="text-sm text-foreground">
-            {formatDate(task.next_run)}
+            {task.next_run && task.schedule_timezone
+              ? formatTaskClock(task.next_run, task.schedule_timezone)
+              : formatDate(task.next_run)}
           </div>
         </div>
 

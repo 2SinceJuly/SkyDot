@@ -55,6 +55,55 @@ async function tasks(page: Page) {
   );
 }
 
+test('opens the original Goal even when its artifact is older than the Goal list (mock API)', async ({
+  page,
+}) => {
+  await tasks(page);
+  const old = { ...sample, id: 'older-goal', objective: '上季度复盘' };
+  await goalRoutes(page, async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/goals')
+      return route.fulfill({ json: { goals: [sample] } });
+    if (path === '/api/goals/artifacts')
+      return route.fulfill({
+        json: {
+          artifacts: [
+            {
+              id: 'record',
+              run_position: 1,
+              goal_id: old.id,
+              objective: old.objective,
+              workspace_jid: sample.workspace_jid,
+              session_id: 'old-session',
+              completed_at: sample.updated_at,
+            },
+          ],
+          hasMore: false,
+        },
+      });
+    if (path.endsWith('/availability'))
+      return route.fulfill({ json: { enabled: true } });
+    return route.fulfill({
+      json: {
+        goal: path.endsWith(old.id) ? old : sample,
+        tasks: [],
+        executions: [],
+      },
+    });
+  });
+  await page.route('**/sessions/old-session/artifacts/record', (route) =>
+    route.fulfill({ json: { artifact: { content: '核对后的原文。' } } }),
+  );
+  await page.goto(harness);
+  await page.getByRole('link', { name: '成果库' }).click();
+  await page.getByRole('button', { name: /上季度复盘/ }).click();
+  await expect(page.getByLabel('成果原文')).toHaveText('核对后的原文。');
+  await page.getByRole('link', { name: '打开来源目标' }).click();
+  await expect(
+    page.getByRole('heading', { name: old.objective, exact: true }),
+  ).toBeVisible();
+});
+
 test('mobile Goal creation retries an unacknowledged submission with the same key (mock API)', async ({
   page,
 }) => {
