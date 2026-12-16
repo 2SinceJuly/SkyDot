@@ -1,5 +1,14 @@
 # SkyDot
 
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="./assets/skydot-mobile.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset="./assets/skydot-new.png">
+    <source media="(max-width: 600px)" srcset="./assets/skydot-mobile.svg">
+    <img src="./assets/skydot-new.svg" alt="SkyDot — Your AI team, self-hosted." width="1200">
+  </picture>
+</p>
+
 <img align="right" src="assets/skydot-icon.svg" width="70" alt="SkyDot 标志" />
 
 **面向个人与小团队的自托管 Personal Agent**
